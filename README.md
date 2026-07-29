@@ -205,6 +205,18 @@ removed. Nothing else is left behind: the script never writes to flash, never
 creates a UCI section and never installs an init script. If the file is deleted
 while a limit is still active, unplug and replug the charger once.
 
+## Prefer a GUI?
+
+[**MudiModem**](https://github.com/kevinherzig/MudiModem) by Kevin Herzig
+integrates this charge limit into a full web panel for the GL.iNet Admin UI —
+a toggle with the gauge/GUI conversion shown inline, a persistent "armed" state
+that re-applies the limit automatically when the charger reconnects, and (as of
+their battery tab) a history chart of state of charge, voltage, current and
+temperature. If you want a graphical front-end rather than the CLI, install that.
+
+This repo remains the standalone, dependency-free script for anyone who wants
+just the charge limit without the wider modem toolkit.
+
 ## Why
 
 The Mudi 7 has an integrated battery, and in stationary use it sits at 100 %
