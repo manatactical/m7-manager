@@ -294,6 +294,12 @@ been manipulated"*. Their warranty covers hardware rather than software
 elements, and third-party plug-ins are explicitly outside their support scope.
 Use at your own risk.
 
+## Credits
+
+Concurrency hardening (file lock, robust watcher teardown, owner-scoped state
+cleanup) contributed by [@jayck88](https://github.com/jayck88) via the
+[MudiModem](https://github.com/kevinherzig/MudiModem) project. Thanks!
+
 ## License
 
 MIT
