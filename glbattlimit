@@ -26,6 +26,9 @@
 # GLBATTLIMIT_ROOT is only for testing against a fake sysfs tree; unset on
 # the router.
 R=${GLBATTLIMIT_ROOT:-}
+# One canonical path for starting and finding the watcher, so a watcher
+# started by the init script is found by a CLI/GUI call via a symlink.
+SELF=$(readlink -f "$0" 2>/dev/null || echo "$0")
 BAT=$R/sys/class/power_supply/cw221X-bat
 CHG=$R/sys/class/power_supply/charger
 PUMP=$R/sys/class/power_supply/sgm41600-standalone/device/sgm41600
@@ -37,6 +40,13 @@ VREG_MARGIN=150           # mV below current terminal voltage
 DEF_LIMIT=80
 POLL=15                   # seconds between checks while on USB-C power
 POLL_UNPLUGGED=5          # faster while on battery, to catch a replug quickly
+# Hands off the charger right after a plug-in and right after boot:
+# quec_battery and the PD controller (aw35615) are still negotiating PPS and
+# bringing up the SGM41600 pump then. Gating in that window is suspected of
+# crashing the router (reboots appeared once the limit was re-applied
+# automatically). The original script only ever gated in steady state.
+PLUG_SETTLE=60            # seconds after a plug-in before gating
+BOOT_SETTLE=180           # minimum uptime (s) before gating after boot
 PIDF=$R/tmp/glbattlimit.pid
 LIMF=$R/tmp/glbattlimit.limit
 LOCKD=$R/tmp/glbattlimit.lock
@@ -124,7 +134,7 @@ watcher_pids() {
         [ "$p" = "$$" ] && continue
         cmd=$(tr '\000' ' ' < "$d/cmdline" 2>/dev/null)
         case "$cmd" in
-          *"$0 _watch "*) echo "$p" ;;
+          *"$SELF _watch "*) echo "$p" ;;
         esac
     done
 }
@@ -162,8 +172,6 @@ armed_limit() {
     echo "$a"
 }
 
-self_path() { readlink -f "$0" 2>/dev/null || echo "$0"; }
-
 install_init() {
     [ -d "${INITF%/*}" ] || return 0
     cat > "$INITF" <<EOF_INIT
@@ -171,7 +179,7 @@ install_init() {
 # Installed by glbattlimit: resumes the armed charge limit after boot.
 # Removed again by 'glbattlimit off'.
 START=99
-start() { [ -x "$(self_path)" ] && "$(self_path)" resume; }
+start() { [ -x "$SELF" ] && "$SELF" resume >/dev/null 2>&1 & }
 stop()  { :; }
 EOF_INIT
     chmod +x "$INITF"
@@ -184,9 +192,14 @@ remove_init() {
     rm -f "$INITF"
 }
 
+uptime_s() { cut -d. -f1 /proc/uptime; }
+
+# $2 = "settle": treat the charger as freshly plugged (boot / replug), so the
+# watcher waits before touching anything. Without it (manual `on`), the limit
+# applies immediately, as in the original.
 start_watcher() {
     echo "$1" > "$LIMF"
-    nohup "$0" _watch >/dev/null 2>&1 &
+    nohup "$SELF" _watch $2 >/dev/null 2>&1 &
 }
 
 # The watcher stays alive across unplug/replug. On battery it restores the
@@ -200,6 +213,9 @@ watch_loop() {
     trap 'gate_off; clear_own_state; log "stopped, limit released"; exit 0' INT TERM
     log "armed, limit ${lim}%"
     was=""
+    since=0                       # uptime when the charger was plugged in
+    [ "$1" = "settle" ] && since=$(uptime_s)
+    waiting=""
     while :; do
         if [ "$(online)" != "1" ]; then
             if [ "$was" != "0" ]; then
@@ -210,8 +226,19 @@ watch_loop() {
             sleep "$POLL_UNPLUGGED"
             continue
         fi
-        [ "$was" = "0" ] && log "charger connected - limit ${lim}% re-applied"
+        if [ "$was" = "0" ]; then
+            since=$(uptime_s)
+            log "charger connected - limit ${lim}% applies after ${PLUG_SETTLE}s"
+        fi
         was=1
+        # Settle window: write nothing, leave the factory charging logic alone.
+        up=$(uptime_s)
+        if [ "$up" -lt "$BOOT_SETTLE" ] || [ $(( up - since )) -lt "$PLUG_SETTLE" ]; then
+            waiting=1
+            sleep "$POLL"
+            continue
+        fi
+        [ -n "$waiting" ] && log "settled - limit ${lim}% applied" && waiting=""
         if [ "$(cap)" -ge "$lim" ]; then gate_on; else gate_off; fi
         sleep "$POLL"
     done
@@ -244,7 +271,7 @@ case "$1" in
     install_init
     start_watcher "$l"
     sleep 2
-    echo "Charge limit armed: $l % gauge / ~$(gauge2gui $l) % GUI"
+    echo "Charge limit active: $l % gauge / ~$(gauge2gui $l) % GUI"
     echo "Currently: $(cap) % gauge / ~$(gauge2gui $(cap)) % GUI"
     if [ "$(online)" != "1" ]; then
         echo "No charger connected - the limit applies as soon as one is plugged in."
@@ -264,12 +291,22 @@ case "$1" in
     ;;
 
   resume)
-    # Called by the init script at boot. Restarts the watcher if armed.
-    need
+    # Called by the init script at boot (in the background). Restarts the
+    # watcher if armed. The charger drivers may probe after rc.d S99, so wait
+    # up to ~2 min for their sysfs nodes instead of giving up silently.
     l=$(armed_limit) || exit 0
+    n=0
+    while ! ( need ) >/dev/null 2>&1; do
+        n=$((n + 1))
+        if [ "$n" -ge 60 ]; then
+            log "sysfs not ready after boot - armed limit ${l}% NOT resumed"
+            exit 1
+        fi
+        sleep 2
+    done
     acquire_lock
     stop_watcher
-    start_watcher "$l"
+    start_watcher "$l" settle
     log "resumed armed limit ${l}% after boot"
     ;;
 
@@ -281,7 +318,8 @@ case "$1" in
         if [ "$(online)" = "1" ]; then
             echo "Limit     : active ($lm % gauge / ~$(gauge2gui $lm) % GUI, PID $p)"
         else
-            echo "Limit     : armed, on battery ($lm % gauge / ~$(gauge2gui $lm) % GUI, PID $p)"
+            # Keep the "active (" prefix: GUI front-ends parse this line.
+            echo "Limit     : active ($lm % gauge / ~$(gauge2gui $lm) % GUI, PID $p) - on battery, applies at next plug-in"
         fi
     elif lm=$(armed_limit); then
         echo "Limit     : armed ($lm % gauge) but watcher not running - run 'glbattlimit on $lm'"
@@ -297,7 +335,7 @@ case "$1" in
     ;;
 
   _watch)
-    watch_loop
+    watch_loop "$2"
     ;;
 
   *)

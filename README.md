@@ -14,7 +14,7 @@ removed by `off`.
 ```
 # glbattlimit on 80 gui
 GUI 80 % -> gauge 71 % (estimate, see README)
-Charge limit armed: 71 % gauge / ~80 % GUI
+Charge limit active: 71 % gauge / ~80 % GUI
 Currently: 65 % gauge / ~71 % GUI
 Stays armed across unplug/replug and reboot until 'glbattlimit off'.
 ```
@@ -193,8 +193,9 @@ glbattlimit on 80 gui
 
 `off` restores the factory CV value before the file is replaced, so an
 interrupted update cannot leave charging blocked. Should that ever happen
-anyway, unplugging and replugging the charger once restores the factory state
-unconditionally.
+anyway, run `pkill -f 'glbattlimit _watch'` (the watcher survives unplugging
+and would re-apply the limit), then unplug and replug the charger once to
+restore the factory state.
 
 > GitHub's raw CDN caches for a few minutes. Right after a release,
 > `wget -qO- <raw-url> | wc -c` may still return the previous size.
@@ -208,8 +209,10 @@ glbattlimit off; rm -f /usr/bin/glbattlimit /tmp/glbattlimit.pid /tmp/glbattlimi
 `off` stops the watcher, restores the factory CV value and removes
 `/etc/glbattlimit.conf` and the init script before the file is removed. No UCI
 section is ever created. If the file is deleted while a limit is still active,
-also run `rm -f /etc/glbattlimit.conf; /etc/init.d/glbattlimit disable; rm -f
-/etc/init.d/glbattlimit`, then unplug and replug the charger once.
+also run `pkill -f 'glbattlimit _watch'; rm -f /etc/glbattlimit.conf;
+/etc/init.d/glbattlimit disable; rm -f /etc/init.d/glbattlimit`, then unplug
+and replug the charger once. Unplugging alone is not enough: the watcher keeps
+running and re-applies the limit on the next plug-in.
 
 ## Prefer a GUI?
 
