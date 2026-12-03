@@ -5,16 +5,18 @@ configurable state of charge while the router keeps running from USB-C power —
 so you no longer have to pull the battery out for stationary 24/7 operation,
 and the UPS behaviour during a power blip stays intact.
 
-Tested on firmware **4.8.5**. No kernel module, no patched firmware, nothing
-written to flash: a single POSIX shell script writing to sysfs attributes that
-the stock drivers already expose.
+Tested on firmware **4.8.5**. No kernel module, no patched firmware: a single
+POSIX shell script writing to sysfs attributes that the stock drivers already
+expose. The only things written to flash are the armed limit
+(`/etc/glbattlimit.conf`) and a small init script, both created by `on` and
+removed by `off`.
 
 ```
 # glbattlimit on 80 gui
 GUI 80 % -> gauge 71 % (estimate, see README)
-Charge limit active: 71 % gauge / ~80 % GUI
+Charge limit armed: 71 % gauge / ~80 % GUI
 Currently: 65 % gauge / ~71 % GUI
-Released automatically when the charger is unplugged.
+Stays armed across unplug/replug and reboot until 'glbattlimit off'.
 ```
 
 > **The router displays a different percentage than the fuel gauge reports.**
@@ -95,10 +97,13 @@ Buck vreg : 3900000 uV  (factory 4400000)
 `Current : 0 mA` together with `online=1` is the working state: the charger is
 connected, the router runs from it, and nothing flows into the cell.
 
-The watcher started by `on` **terminates itself when the charger is unplugged**
-and restores the factory state on the way out. Plugging in again charges
-normally until you run `on` once more. When no limit is active, nothing runs in
-the background.
+The limit **stays armed until you run `off`**. When the charger is unplugged,
+the watcher restores the factory state (so nothing is gated while on battery)
+and waits; when the charger is plugged back in, the limit is re-applied within
+a few seconds — no need to run `on` again. The armed limit is saved to
+`/etc/glbattlimit.conf` and `/etc/init.d/glbattlimit` resumes it after a
+reboot. `on` also works with no charger connected: the limit applies at the
+next plug-in. After `off`, nothing runs in the background.
 
 ## The two percentage scales
 
@@ -200,10 +205,11 @@ unconditionally.
 glbattlimit off; rm -f /usr/bin/glbattlimit /tmp/glbattlimit.pid /tmp/glbattlimit.limit; echo "glbattlimit removed"
 ```
 
-`off` stops the watcher and restores the factory CV value before the file is
-removed. Nothing else is left behind: the script never writes to flash, never
-creates a UCI section and never installs an init script. If the file is deleted
-while a limit is still active, unplug and replug the charger once.
+`off` stops the watcher, restores the factory CV value and removes
+`/etc/glbattlimit.conf` and the init script before the file is removed. No UCI
+section is ever created. If the file is deleted while a limit is still active,
+also run `rm -f /etc/glbattlimit.conf; /etc/init.d/glbattlimit disable; rm -f
+/etc/init.d/glbattlimit`, then unplug and replug the charger once.
 
 ## Prefer a GUI?
 
@@ -274,8 +280,9 @@ that the device charges normally.
   apply to it.
 - `quec_battery` rewrites the charger registers on every plug **uevent**, not
   periodically. The watcher re-applies the gate every 15 s, which covers that.
-- State lives in `/tmp` and is gone after a reboot. Re-run `on` if you want the
-  limit back.
+- The armed limit lives in `/etc/glbattlimit.conf` and is resumed at boot by
+  `/etc/init.d/glbattlimit`. A firmware update replaces `/usr/bin`; reinstall
+  the script and run `on` again afterwards.
 - `set_cap` / `gl_otg.typec1.threshold` is **not** a charge limit. It is the GUI
   setting for the minimum SoC at which USB power output is cut, and changing it
   has no effect on charging.
