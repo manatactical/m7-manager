@@ -30,7 +30,7 @@ Stays armed across unplug/replug and reboot until 'glbattlimit off'.
 ### Option A — package, no SSH needed
 
 Download
-[`glbattlimit_1.0.0-1_all.ipk`](https://github.com/ChiliApple/mudi7-battery-limit/releases/latest)
+[`glbattlimit_1.0.0-1_all.ipk`](https://github.com/manatactical/mudi7-battery-limit/releases/latest)
 and install it from the router's web interface:
 
 **LuCI** (Admin Panel → System → Advanced Settings) → **System** → **Software** →
@@ -51,13 +51,13 @@ of.
 Or install over SSH:
 
 ```sh
-cd /tmp && wget -O gbl.ipk https://github.com/ChiliApple/mudi7-battery-limit/releases/download/v1.0.0/glbattlimit_1.0.0-1_all.ipk && opkg install gbl.ipk
+cd /tmp && wget -O gbl.ipk https://github.com/manatactical/mudi7-battery-limit/releases/download/v1.0.0/glbattlimit_1.0.0-1_all.ipk && opkg install gbl.ipk
 ```
 
 ### Option B — script, via SSH
 
 ```sh
-wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/ChiliApple/mudi7-battery-limit/main/glbattlimit && chmod +x /usr/bin/glbattlimit && glbattlimit status
+wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/mudi7-battery-limit/main/glbattlimit && chmod +x /usr/bin/glbattlimit && glbattlimit status
 ```
 
 `status` must print a complete block ending with the `Buck vreg` line. If it
@@ -163,7 +163,7 @@ If you use this script, please help: read the number shown by the GUI or
 touchscreen, run `glbattlimit status` at the same moment, and report both.
 Pairs around **40–50 %** and **82–95 %** are the most useful.
 
-Open an [issue](https://github.com/ChiliApple/mudi7-battery-limit/issues) with:
+Open an [issue](https://github.com/manatactical/mudi7-battery-limit/issues) with:
 
 ```
 GUI: 80    gauge: 71    charger plugged: yes    firmware: 4.8.5
@@ -182,7 +182,7 @@ glbattlimit off
 Fetch and check the new version:
 
 ```sh
-wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/ChiliApple/mudi7-battery-limit/main/glbattlimit && chmod +x /usr/bin/glbattlimit && sh -n /usr/bin/glbattlimit && glbattlimit status
+wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/mudi7-battery-limit/main/glbattlimit && chmod +x /usr/bin/glbattlimit && sh -n /usr/bin/glbattlimit && glbattlimit status
 ```
 
 Re-enable with your limit:
