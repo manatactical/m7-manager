@@ -95,13 +95,19 @@ gate_on() {
     t=$(( t * 1000 ))
     [ "$t" -lt "$VREG_FLOOR" ] && t=$VREG_FLOOR
     echo 0 > "$PUMP/charge_en" 2>/dev/null
+    # vreg alone does not stop the buck: quec_battery re-enables it at a
+    # recharge threshold near 4.04 V. Its own charge_en switch is what blocks it.
+    echo 0 > "$BUCK/charge_en" 2>/dev/null
     echo "$t" > "$BUCK/vreg" 2>/dev/null
 }
 
-# Only restore vreg. Do NOT write charge_en=2 ourselves: the SGM41600 is a
-# slave charger and switching it back is the host's job. The buck resumes
-# charging immediately; the pump returns on the next plug event.
-gate_off() { echo "$VREG_NORMAL" > "$BUCK/vreg" 2>/dev/null; }
+# Restore the buck (charge_en and vreg). Do NOT write charge_en=2 to the pump
+# ourselves: the SGM41600 is a slave charger and switching it back is the
+# host's job. The pump returns on the next plug event.
+gate_off() {
+    echo 1 > "$BUCK/charge_en" 2>/dev/null
+    echo "$VREG_NORMAL" > "$BUCK/vreg" 2>/dev/null
+}
 
 # Concurrency hardening contributed by @jayck88 (thanks!):
 # lock, robust watcher teardown, and owner-scoped state cleanup so a GUI and a
