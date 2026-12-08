@@ -98,9 +98,9 @@ Buck vreg : 3900000 uV  (factory 4400000)
 connected, the router runs from it, and nothing flows into the cell.
 
 The limit **stays armed until you run `off`**. When the charger is unplugged,
-the watcher restores the factory state (so nothing is gated while on battery)
-and waits; when the charger is plugged back in, the limit is re-applied within
-a few seconds — no need to run `on` again. The armed limit is saved to
+the watcher leaves the chargers alone and waits; when the charger is plugged
+back in, the limit is re-applied (or released, if the battery is below it)
+once the plug-in has settled — no need to run `on` again. The armed limit is saved to
 `/etc/glbattlimit.conf` and `/etc/init.d/glbattlimit` resumes it after a
 reboot. `on` also works with no charger connected: the limit applies at the
 next plug-in. After `off`, nothing runs in the background.

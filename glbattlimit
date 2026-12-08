@@ -6,10 +6,11 @@
 #   glbattlimit off            disable limit, normal charging
 #   glbattlimit status         show current state
 #
-# The limit stays armed until `off`: unplugging the charger restores the
-# factory state while running on battery, and the limit is re-applied
-# automatically on the next plug-in. The armed limit is saved to
-# /etc/glbattlimit.conf and an init script resumes it after a reboot.
+# The limit stays armed until `off`: unplugging the charger leaves the
+# chargers alone while running on battery, and the limit is re-applied (or
+# released, below the limit) automatically on the next plug-in. The armed
+# limit is saved to /etc/glbattlimit.conf and an init script resumes it after
+# a reboot.
 #
 # How it works (verified on firmware 4.8.5):
 #   1. SGM41600 switched-capacitor charger (2:1) -> charge_en = 0
@@ -50,6 +51,7 @@ BOOT_SETTLE=180           # minimum uptime (s) before gating after boot
 PIDF=$R/tmp/glbattlimit.pid
 LIMF=$R/tmp/glbattlimit.limit
 LOCKD=$R/tmp/glbattlimit.lock
+GATEF=$R/tmp/glbattlimit.gated        # present while our gate is applied
 CONF=$R/etc/glbattlimit.conf          # armed limit (gauge %), survives reboot
 INITF=$R/etc/init.d/glbattlimit       # resumes the armed limit at boot
 
@@ -94,6 +96,7 @@ gate_on() {
     t=$(( $(vnow_mv) - VREG_MARGIN ))
     t=$(( t * 1000 ))
     [ "$t" -lt "$VREG_FLOOR" ] && t=$VREG_FLOOR
+    : > "$GATEF"
     echo 0 > "$PUMP/charge_en" 2>/dev/null
     # vreg alone does not stop the buck: quec_battery re-enables it at a
     # recharge threshold near 4.04 V. Its own charge_en switch is what blocks it.
@@ -104,10 +107,19 @@ gate_on() {
 # Restore the buck (charge_en and vreg). Do NOT write charge_en=2 to the pump
 # ourselves: the SGM41600 is a slave charger and switching it back is the
 # host's job. The pump returns on the next plug event.
+# Call it only to release a gate we set (see held). The buck is re-enabled only
+# while the pump is off: after a replug quec_battery may already run the pump
+# with the buck off, and charge_en=1 then would run both chargers at once.
 gate_off() {
-    echo 1 > "$BUCK/charge_en" 2>/dev/null
+    [ "$(cat "$PUMP/charge_en" 2>/dev/null)" = "0" ] &&
+        echo 1 > "$BUCK/charge_en" 2>/dev/null
     echo "$VREG_NORMAL" > "$BUCK/vreg" 2>/dev/null
+    rm -f "$GATEF"
 }
+
+# True while a gate we set is in place, even one left by a killed watcher.
+# The flag lives in /tmp, so a reboot (which also resets the chargers) clears it.
+held() { [ -e "$GATEF" ]; }
 
 # Concurrency hardening contributed by @jayck88 (thanks!):
 # lock, robust watcher teardown, and owner-scoped state cleanup so a GUI and a
@@ -208,15 +220,17 @@ start_watcher() {
     nohup "$SELF" _watch $2 >/dev/null 2>&1 &
 }
 
-# The watcher stays alive across unplug/replug. On battery it restores the
-# factory state once and waits; when the charger comes back it re-applies the
-# gate (quec_battery rewrites the charger registers on the plug uevent, the
-# next poll overrides that). It ends only on `off` (TERM).
+# The watcher stays alive across unplug/replug. On battery it writes nothing
+# and waits: a gate it holds stays until the charger is back and settled, then
+# the first poll re-applies it or, below the limit, releases it (quec_battery
+# rewrites the charger registers on the plug uevent). Writing nothing on
+# unplug keeps it off the buck while that may be powering USB-C output.
+# It ends only on `off` (TERM).
 watch_loop() {
     echo $$ > "$PIDF"
     lim=$(cat "$LIMF" 2>/dev/null)
     [ -z "$lim" ] && lim=$DEF_LIMIT
-    trap 'gate_off; clear_own_state; log "stopped, limit released"; exit 0' INT TERM
+    trap 'held && gate_off; clear_own_state; log "stopped, limit released"; exit 0' INT TERM
     log "armed, limit ${lim}%"
     was=""
     since=0                       # uptime when the charger was plugged in
@@ -225,8 +239,7 @@ watch_loop() {
     while :; do
         if [ "$(online)" != "1" ]; then
             if [ "$was" != "0" ]; then
-                gate_off
-                log "unplugged - factory state restored, limit stays armed"
+                log "unplugged - on battery, limit stays armed"
             fi
             was=0
             sleep "$POLL_UNPLUGGED"
@@ -245,7 +258,11 @@ watch_loop() {
             continue
         fi
         [ -n "$waiting" ] && log "settled - limit ${lim}% applied" && waiting=""
-        if [ "$(cap)" -ge "$lim" ]; then gate_on; else gate_off; fi
+        if [ "$(cap)" -ge "$lim" ]; then
+            gate_on
+        elif held; then
+            gate_off
+        fi
         sleep "$POLL"
     done
 }
@@ -289,7 +306,7 @@ case "$1" in
     need
     acquire_lock
     stop_watcher
-    gate_off
+    held && gate_off
     rm -f "$CONF"
     remove_init
     echo "Charge limit off - normal charging."
