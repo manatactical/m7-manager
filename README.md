@@ -226,7 +226,7 @@ battery glyph when the battery is below 35 %.
 ```sh
 ssh-copy-id root@192.168.8.1      # once: the app needs passwordless key login
 security add-generic-password -s mudi-router -a root -w   # router root password, for the API
-cd MudiBatteryLimit && ./run.sh   # builds build/MudiBatteryLimit.app and launches it
+cd MudiBatteryLimit && ./run.sh   # builds "build/Mudi 7 Manager.app" and launches it
 ```
 
 The router address defaults to `192.168.8.1`; override it with the `MUDI_HOST`
