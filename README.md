@@ -81,6 +81,7 @@ flashing. Nothing else needs to be restored.
 | `glbattlimit on [PERCENT]` | enable limit on the **gauge** scale (default 80, range 50–100) |
 | `glbattlimit on [PERCENT] gui` | enable limit on the **GUI** scale, converted automatically |
 | `glbattlimit off` | release the limit, resume normal charging |
+| `glbattlimit full` | lift the limit once, until the battery is truly full (gauge 100 % and charger done), then re-arm it automatically; a reboot, `on` or `off` cancels it |
 | `glbattlimit status` | current state in both scales, plus voltage, current and charger state |
 
 ```
@@ -213,6 +214,32 @@ also run `pkill -f 'glbattlimit _watch'; rm -f /etc/glbattlimit.conf;
 /etc/init.d/glbattlimit disable; rm -f /etc/init.d/glbattlimit`, then unplug
 and replug the charger once. Unplugging alone is not enough: the watcher keeps
 running and re-applies the limit on the next plug-in.
+
+## macOS menu bar app
+
+A minimal menu bar app (macOS 13+). It offers GUI targets of 70–90 % plus
+"Release limit", and runs `glbattlimit` on the router over SSH (key auth) for
+on/off and `status` only: at launch, when the popover opens and after on/off.
+The menu bar shows the network type badge and signal bars, plus an orange
+battery glyph when the battery is below 35 %.
+
+```sh
+ssh-copy-id root@192.168.8.1      # once: the app needs passwordless key login
+security add-generic-password -s mudi-router -a root -w   # router root password, for the API
+cd MudiBatteryLimit && ./run.sh   # builds build/MudiBatteryLimit.app and launches it
+```
+
+The router address defaults to `192.168.8.1`; override it with the `MUDI_HOST`
+environment variable (`MUDI_HOST=10.0.0.1 swift run -c release`). If the file
+`~/.ssh/mudi` exists it is used as the ssh identity; point `MUDI_KEY` at another
+key file to change that (otherwise ssh uses your agent/default keys). The router
+must already have `glbattlimit` installed (see [Install](#install)).
+
+Signal (RSRP/RSRQ and network band, tested on the Quectel RG650V) and battery %
+come from the router's GL.iNet JSON-RPC API over HTTP (`modem.get_cell_info`,
+`system.get_status` → `system.mcu.charge_percent`), polled every 5 s. This needs the
+router root password in the Keychain (the `security` command above); a modem
+failure never affects the battery status.
 
 ## Prefer a GUI?
 
