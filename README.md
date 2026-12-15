@@ -42,8 +42,10 @@ Panel show (the "GUI" scale). The charge-limit script converts them for you.
 
 ## Settings
 
-The cogwheel opens the settings window, with five tabs:
+The cogwheel opens the settings window, with six tabs:
 
+- **General**: launch at login, and update checks (automatic, or **Check for
+  Updates...**; new versions come from GitHub releases).
 - **Popover**: show or hide each section (status, charge limit controls, data
   usage, live speed, top devices, temperatures) and switch to detailed info.
 - **Menu Bar**: a mockup of the menu bar. Drag items (network type badge,
@@ -55,8 +57,7 @@ The cogwheel opens the settings window, with five tabs:
   below 35 %.
 - **Speed Test**: run a speed test from the Mac.
 - **Router**: the router address and **Run setup again...**.
-- **About**: version, links, and **Check for Updates...** (the app also checks
-  GitHub releases on its own, via Sparkle).
+- **About**: version and links.
 
 ## Data usage, speed and speed test
 

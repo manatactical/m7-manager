@@ -4,6 +4,7 @@ import CryptoKit
 import Security
 import os
 import Sparkle
+import ServiceManagement
 
 // GUI-scale targets only; the Int is the sole value that reaches the remote shell.
 let presets = [70, 75, 80, 85, 90]
@@ -1305,13 +1306,63 @@ private struct RouterSettings: View {
     }
 }
 
-private struct AboutSettings: View {
+private struct GeneralSettings: View {
     let updater: SPUUpdater
     @State private var autoCheck: Bool
+    @State private var launchAtLogin = false
+    @State private var loginError: String?
     init(updater: SPUUpdater) {
         self.updater = updater
         _autoCheck = State(initialValue: updater.automaticallyChecksForUpdates)
     }
+
+    var body: some View {
+        SettingsTab {
+            SettingsSection(title: "Startup") {
+                // A plain Binding, not onChange: writing back the real status must not register/unregister again.
+                SettingsToggle(title: "Launch at login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
+                if let loginError {
+                    HStack {
+                        Text(loginError).font(.system(size: 10)).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }.controlSize(.small)
+                    }
+                }
+            }
+            SettingsSection(title: "Updates", footer: "New versions come from the app's GitHub releases.") {
+                SettingsToggle(title: "Check for updates automatically", isOn: $autoCheck)
+                    .onChange(of: autoCheck) { updater.automaticallyChecksForUpdates = $1 }
+                Button("Check for Updates…") {
+                    NSApp.activate(ignoringOtherApps: true)   // accessory app: Sparkle's window would open behind others
+                    updater.checkForUpdates()
+                }
+                .controlSize(.small)
+            }
+        }
+        // The window is reused and the user may change Login Items in System Settings meanwhile.
+        .onAppear { readLoginStatus(error: nil) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in readLoginStatus(error: nil) }
+    }
+
+    private func setLaunchAtLogin(_ on: Bool) {
+        let app = SMAppService.mainApp
+        do {
+            if on { try app.register() } else { try app.unregister() }
+            readLoginStatus(error: nil)
+        } catch {
+            readLoginStatus(error: "Could not change the login item: \(error.localizedDescription)")
+        }
+    }
+
+    /// Switched off in System Settings, the item needs the user's approval there to run again: shown as on, with a hint.
+    private func readLoginStatus(error: String?) {
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled || status == .requiresApproval
+        loginError = error ?? (status == .requiresApproval ? "Allow M7 Manager in System Settings → General → Login Items." : nil)
+    }
+}
+
+private struct AboutSettings: View {
     private var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
     }
@@ -1338,16 +1389,6 @@ private struct AboutSettings: View {
                     Link("Ko-fi", destination: URL(string: "https://ko-fi.com/artywal")!)
                 }
                 .font(.system(size: 12))
-                HStack {
-                    Button("Check for Updates…") {
-                        NSApp.activate(ignoringOtherApps: true)   // accessory app: Sparkle's window would open behind others
-                        updater.checkForUpdates()
-                    }
-                    .controlSize(.small)
-                    Toggle("Check automatically", isOn: $autoCheck)
-                        .toggleStyle(.checkbox).controlSize(.small)
-                        .onChange(of: autoCheck) { updater.automaticallyChecksForUpdates = $1 }
-                }
             }
         }
     }
@@ -1931,11 +1972,12 @@ private final class SettingsTabs: NSTabViewController {
             t.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
             tabs.addTabViewItem(t)
         }
+        add("General", "gearshape", GeneralSettings(updater: updaterController.updater))
         add("Popover", "rectangle.stack", PopoverSettings())
         add("Menu Bar", "menubar.rectangle", MenuBarSettings(router: router))
         add("Speed Test", "speedometer", SpeedTestSettings(speedTest: speedTest))
         add("Router", "antenna.radiowaves.left.and.right", RouterSettings(router: router))
-        add("About", "info.circle", AboutSettings(updater: updaterController.updater))
+        add("About", "info.circle", AboutSettings())
         let w = NSWindow(contentViewController: tabs)
         w.styleMask = [.titled, .closable]
         w.title = "Settings"
