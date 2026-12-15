@@ -1327,7 +1327,7 @@ private struct AboutSettings: View {
                 Text("Menu bar app for the GL.iNet Mudi 7: charge limit, signal, data usage, live speed and a speed test.")
                     .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 16) {
-                    Link("GitHub", destination: URL(string: "https://github.com/manatactical/mudi7-battery-limit")!)
+                    Link("GitHub", destination: URL(string: "https://github.com/manatactical/mudi7-manager")!)
                     Link("Ko-fi", destination: URL(string: "https://ko-fi.com/artywal")!)
                 }
                 .font(.system(size: 12))
