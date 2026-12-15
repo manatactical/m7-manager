@@ -42,7 +42,7 @@ ssh root@192.168.8.1
 Install the script on the router:
 
 ```sh
-wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/mudi7-manager/main/router/glbattlimit && chmod +x /usr/bin/glbattlimit && glbattlimit status
+wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/m7-manager/main/router/glbattlimit && chmod +x /usr/bin/glbattlimit && glbattlimit status
 ```
 
 Turn the limit on (80 % as shown on the touchscreen; any value from 70 to 90):
@@ -93,7 +93,7 @@ cd /tmp && wget -O gbl.ipk https://github.com/ChiliApple/mudi7-battery-limit/rel
 ### Option B — script, via SSH
 
 ```sh
-wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/mudi7-manager/main/router/glbattlimit && chmod +x /usr/bin/glbattlimit && glbattlimit status
+wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/m7-manager/main/router/glbattlimit && chmod +x /usr/bin/glbattlimit && glbattlimit status
 ```
 
 `status` must print a complete block ending with the `Buck vreg` line. If it
@@ -200,7 +200,7 @@ If you use this script, please help: read the number shown by the GUI or
 touchscreen, run `glbattlimit status` at the same moment, and report both.
 Pairs around **40–50 %** and **82–95 %** are the most useful.
 
-Open an [issue](https://github.com/manatactical/mudi7-manager/issues) with:
+Open an [issue](https://github.com/manatactical/m7-manager/issues) with:
 
 ```
 GUI: 80    gauge: 71    charger plugged: yes    firmware: 4.8.5
@@ -219,7 +219,7 @@ glbattlimit off
 Fetch and check the new version:
 
 ```sh
-wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/mudi7-manager/main/router/glbattlimit && chmod +x /usr/bin/glbattlimit && sh -n /usr/bin/glbattlimit && glbattlimit status
+wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/m7-manager/main/router/glbattlimit && chmod +x /usr/bin/glbattlimit && sh -n /usr/bin/glbattlimit && glbattlimit status
 ```
 
 Re-enable with your limit:

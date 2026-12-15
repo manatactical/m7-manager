@@ -23,7 +23,7 @@ You need a Mac with macOS 15 (Sequoia) or newer, and a Mudi 7 (GL-E5800) on firm
 4.8.x.
 
 1. Download
-   [**M7Manager.dmg**](https://github.com/manatactical/mudi7-manager/releases/latest/download/M7Manager.dmg),
+   [**M7Manager.dmg**](https://github.com/manatactical/m7-manager/releases/latest/download/M7Manager.dmg),
    open it and drag **M7 Manager** into **Applications**. Open the app. An
    icon appears in the menu bar (there is no Dock icon).
 2. Connect the Mac to the Mudi 7 (Wi-Fi or LAN). Click the menu bar icon, keep
@@ -136,7 +136,7 @@ The app is a Swift package (`swift build -c release`, macOS 15, Xcode command
 line tools). The packaged app bundles `router/glbattlimit` and
 `router/glbattlimit-ssh` in `Contents/Resources`; setup installs them from
 there. Signed, notarized builds come from the
-[releases](https://github.com/manatactical/mudi7-manager/releases).
+[releases](https://github.com/manatactical/m7-manager/releases).
 
 ## Prefer a web GUI?
 
