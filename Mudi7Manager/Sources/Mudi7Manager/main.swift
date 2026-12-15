@@ -254,6 +254,13 @@ func selfTest() -> Int32 {
     func q(_ s: Int) -> String? { Signal(strength: s).tier?.name }
     check(q(0) == "None" && q(1) == "Poor" && q(3) == "Good" && q(4) == "Excellent" && q(9) == "Excellent", "quality buckets")
     check(Signal().tier == nil && sig.tier?.level == 0.5, "tier level")
+    func bar(_ m: BatteryMode, b: Int?, badge: Bool = true, sig: Bool = true, pct: Bool = false) -> (badge: Bool, bars: Bool, battery: Bool, percent: Bool) {
+        barItems(badge: badge, signal: sig, mode: m, percent: pct, battery: b, hasType: true)
+    }
+    check(bar(.low, b: 20).battery && !bar(.low, b: 80).battery, "bar: default shows battery only when low")
+    check(!bar(.never, b: 20).battery && bar(.always, b: 80).battery, "bar: battery mode never/always")
+    check(bar(.never, b: 80, badge: false, sig: false).bars, "bar: all off falls back to bars")
+    check(bar(.never, b: 80, pct: true).percent && !bar(.never, b: nil, pct: true).percent, "bar: percent needs battery")
     return failures == 0 ? 0 : 1
 }
 
@@ -402,6 +409,12 @@ struct VisualEffectView: NSViewRepresentable {
 struct MenuView: View {
     @ObservedObject var router: Router
     @AppStorage("detailedInfo") private var detailed = false
+    @AppStorage("barBadge") private var barBadge = true
+    @AppStorage("barSignal") private var barSignal = true
+    @AppStorage("barBattery") private var barBattery = BatteryMode.low
+    @AppStorage("barPercent") private var barPercent = false
+    @State private var showSettings = false
+    static let coffee = Color(red: 196 / 255, green: 152 / 255, blue: 104 / 255)
 
     private func row(_ label: String, _ value: String?, color: Color = .primary) -> some View {
         HStack {
@@ -415,7 +428,7 @@ struct MenuView: View {
     private var header: some View {
         HStack {
             Image(systemName: batteryIcon(router.battery)).font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
-            Text("Mudi Battery Limit").font(.system(size: 13, weight: .semibold)).padding(.leading, 6)
+            Text("Mudi 7 Manager").font(.system(size: 13, weight: .semibold)).padding(.leading, 6)
             Circle()
                 .fill(router.error == nil && router.status != nil ? Color(red: 0.45, green: 0.9, blue: 0.25) : Color(red: 0.9, green: 0.2, blue: 0.2))
                 .frame(width: 8, height: 8).padding(.leading, 6)
@@ -509,25 +522,69 @@ struct MenuView: View {
         .disabled(router.busy)
     }
 
+    private func toggle(_ title: String, _ on: Binding<Bool>) -> some View {
+        Toggle(title, isOn: on).toggleStyle(.switch).controlSize(.mini).font(.system(size: 12))
+    }
+
+    private var settingsPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Popover").font(.system(size: 11)).foregroundColor(.secondary)
+            toggle("Detailed info", $detailed)
+            Divider().opacity(0.4)
+            Text("Menu bar").font(.system(size: 11)).foregroundColor(.secondary)
+            toggle("Network type badge", $barBadge)
+            toggle("Signal bars", $barSignal)
+            Picker("Battery icon", selection: $barBattery) {
+                Text("Never").tag(BatteryMode.never)
+                Text("Below 35 %").tag(BatteryMode.low)
+                Text("Always").tag(BatteryMode.always)
+            }
+            // Segmented, not a popup menu: closing a menu re-keys the popover and would fire the open-refresh SSH call.
+            .pickerStyle(.segmented).font(.system(size: 12))
+            toggle("Battery percentage", $barPercent)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).panelStyle().padding(.horizontal, 12)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             VStack(spacing: 8) {
-                if let e = router.error {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "exclamationmark.circle.fill").font(.system(size: 12)).foregroundColor(.orange)
-                        Text(e).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(3)
-                        Spacer(minLength: 0)
+                if showSettings { settingsPanel } else {
+                    if let e = router.error {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 12)).foregroundColor(.orange)
+                            Text(e).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(3)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(12).panelStyle().padding(.horizontal, 12)
                     }
-                    .padding(12).panelStyle().padding(.horizontal, 12)
+                    if detailed { statusPanel } else { simplePanel }
+                    limitPanel
                 }
-                if detailed { statusPanel } else { simplePanel }
-                limitPanel
             }
             HStack {
-                Toggle("Details", isOn: $detailed)
-                    .toggleStyle(.switch).controlSize(.mini)
-                    .font(.system(size: 11)).foregroundColor(.secondary)
+                Button { showSettings.toggle() } label: {
+                    Image(systemName: showSettings ? "chevron.left" : "gearshape").font(.system(size: 12))
+                        .padding(.horizontal, 8).padding(.vertical, 4).frame(minHeight: 28)
+                }
+                .buttonStyle(MenuBarButtonStyle())
+                .help(showSettings ? "Back" : "Settings")
+                Button {
+                    if let url = URL(string: "https://ko-fi.com/artywal") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Image(systemName: "cup.and.heat.waves.fill")
+                        .font(.system(size: 12))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .frame(minHeight: 28)
+                }
+                .buttonStyle(MenuBarButtonStyle(tint: .secondary, bgTint: .secondary, hoverTint: Self.coffee))
+                .padding(.leading, 8)
+                .help("Buy me a coffee")
                 Spacer()
                 Button { NSApplication.shared.terminate(nil) } label: {
                     Label("Quit", systemImage: "power").font(.system(size: 12))
@@ -546,6 +603,17 @@ struct MenuView: View {
     }
 }
 
+enum BatteryMode: String { case never, low, always }
+
+/// Which menu bar items to draw. Never empty: with everything off, signal bars stay so the status item remains clickable.
+func barItems(badge: Bool, signal: Bool, mode: BatteryMode, percent: Bool, battery: Int?, hasType: Bool) -> (badge: Bool, bars: Bool, battery: Bool, percent: Bool) {
+    var r = (badge: badge && hasType, bars: signal,
+             battery: mode == .always || (mode == .low && (battery.map { $0 < 35 } ?? false)),
+             percent: percent && battery != nil)
+    if !(r.badge || r.bars || r.battery || r.percent) { r.bars = true }
+    return r
+}
+
 func batteryIcon(_ gui: Int?) -> String {
     guard let gui else { return "exclamationmark.triangle" }
     switch gui {
@@ -559,6 +627,10 @@ func batteryIcon(_ gui: Int?) -> String {
 
 struct MudiApp: App {
     @StateObject private var router = Router()
+    @AppStorage("barBadge") private var barBadge = true
+    @AppStorage("barSignal") private var barSignal = true
+    @AppStorage("barBattery") private var barBattery = BatteryMode.low
+    @AppStorage("barPercent") private var barPercent = false
 
     init() { NSApplication.shared.setActivationPolicy(.accessory) }
 
@@ -573,27 +645,31 @@ struct MudiApp: App {
     }
 
     private var labelImage: NSImage {
-        // Battery appears only when low; then the image can't be a template, so the rest is drawn in labelColor.
-        let low = router.battery.map { $0 < 35 } ?? false
-        let fg: NSColor = low ? .labelColor : .black
+        let show = barItems(badge: barBadge, signal: barSignal, mode: barBattery, percent: barPercent,
+                            battery: router.battery, hasType: router.signal.type != nil)
+        // The orange glyph can't be a template, so then the rest is drawn in labelColor.
+        let orange = show.battery && (router.battery.map { $0 < 35 } ?? false)
+        let fg: NSColor = orange ? .labelColor : .black
         func symbol(_ name: String, _ color: NSColor, _ value: Double? = nil) -> NSImage {
             let cfg = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular).applying(.init(paletteColors: [color]))
             let i = value.map { NSImage(systemSymbolName: name, variableValue: $0, accessibilityDescription: nil)! }
                 ?? NSImage(systemSymbolName: name, accessibilityDescription: nil)!
             return i.withSymbolConfiguration(cfg)!
         }
-        let badge = router.signal.type.map {
-            NSAttributedString(string: $0, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: fg])
+        func text(_ t: String) -> NSAttributedString {
+            NSAttributedString(string: t, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: fg])
         }
-        let bars = symbol("cellularbars", fg, router.signal.tier?.level ?? 0)
-        let battery = low ? symbol(batteryIcon(router.battery), .systemOrange) : nil
+        typealias Part = (w: CGFloat, h: CGFloat, draw: (NSRect) -> Void)
+        func part(_ t: NSAttributedString) -> Part { (t.size().width, t.size().height, { t.draw(in: $0) }) }
+        func part(_ i: NSImage) -> Part { (i.size.width, i.size.height, { i.draw(in: $0) }) }
         let gap: CGFloat = 4
-        let parts: [(w: CGFloat, h: CGFloat, draw: (NSRect) -> Void)] =
-            [badge.map { b in (b.size().width, b.size().height, { b.draw(in: $0) }) },
-             (bars.size.width, bars.size.height, { bars.draw(in: $0) }),
-             battery.map { b in (b.size.width, b.size.height, { b.draw(in: $0) }) }].compactMap { $0 }
-        let h = parts.map(\.h).max()!
-        let w = parts.map(\.w).reduce(0, +) + gap * CGFloat(parts.count - 1)
+        var parts: [Part] = []
+        if show.badge, let t = router.signal.type { parts.append(part(text(t))) }
+        if show.bars { parts.append(part(symbol("cellularbars", fg, router.signal.tier?.level ?? 0))) }
+        if show.battery { parts.append(part(symbol(batteryIcon(router.battery), orange ? .systemOrange : fg))) }
+        if show.percent, let b = router.battery { parts.append(part(text("\(b)%"))) }
+        let h = parts.map(\.h).max() ?? 0
+        let w = parts.map(\.w).reduce(0, +) + gap * CGFloat(max(parts.count - 1, 0))
         let img = NSImage(size: NSSize(width: w, height: h), flipped: false) { _ in
             var x: CGFloat = 0
             for p in parts {
@@ -602,7 +678,7 @@ struct MudiApp: App {
             }
             return true
         }
-        img.isTemplate = !low
+        img.isTemplate = !orange
         return img
     }
 }

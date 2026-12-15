@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "MudiBatteryLimit",
+    name: "Mudi7Manager",
     platforms: [.macOS(.v13)],
-    targets: [.executableTarget(name: "MudiBatteryLimit")]
+    targets: [.executableTarget(name: "Mudi7Manager")]
 )

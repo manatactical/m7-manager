@@ -220,13 +220,15 @@ running and re-applies the limit on the next plug-in.
 A minimal menu bar app (macOS 13+). It offers GUI targets of 70–90 % plus
 "Release limit", and runs `glbattlimit` on the router over SSH (key auth) for
 on/off and `status` only: at launch, when the popover opens and after on/off.
-The menu bar shows the network type badge and signal bars, plus an orange
-battery glyph when the battery is below 35 %.
+By default the menu bar shows the network type badge and signal bars, plus an orange
+battery glyph when the battery is below 35 %. The cogwheel opens the settings:
+badge, bars, battery icon (never / below 35 % / always) and battery % are
+configurable, and the Details toggle lives there too.
 
 ```sh
 ssh-copy-id root@192.168.8.1      # once: the app needs passwordless key login
 security add-generic-password -s mudi-router -a root -w   # router root password, for the API
-cd MudiBatteryLimit && ./run.sh   # builds "build/Mudi 7 Manager.app" and launches it
+cd Mudi7Manager && ./run.sh   # builds "build/Mudi 7 Manager.app" and launches it
 ```
 
 The router address defaults to `192.168.8.1`; override it with the `MUDI_HOST`
