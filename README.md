@@ -131,27 +131,11 @@ To remove the charge-limit script itself from the router, see
 
 ## Build from source
 
-For developers. Needs Xcode command line tools.
-
-```sh
-./run.sh   # builds "build/M7 Manager.app" (universal, ad-hoc signed) and launches it with logs
-```
-
-`./run.sh` is the way to build it yourself; it needs no Apple Developer account.
-Each build runs the app's self test first and fails if it does not pass.
-
-`build-dev.sh` and `build-release.sh` sign with a Developer ID certificate, and
-the release script also notarizes. They are configured through environment
-variables (the defaults are the maintainer's), so with your own account:
-
-```sh
-SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" TEAM_ID=TEAMID \
-NOTARY_PROFILE=<profile> ./build-release.sh   # notarized DMG
-```
-
-`NOTARY_PROFILE` is the name of your `xcrun notarytool store-credentials`
-profile. Output goes to `~/Documents/Coding/Releases/M7Manager`, or to
-`RELEASE_DIR` if set.
+The app is a Swift package (`swift build -c release`, macOS 15, Xcode command
+line tools). The packaged app bundles `router/glbattlimit` and
+`router/glbattlimit-ssh` in `Contents/Resources`; setup installs them from
+there. Signed, notarized builds come from the
+[releases](https://github.com/manatactical/mudi7-manager/releases).
 
 ## Prefer a web GUI?
 
