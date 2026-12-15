@@ -1,5 +1,5 @@
 #!/bin/sh
-# Forced command for the Mudi 7 Manager SSH key: that key can run only these charge-limit actions, nothing else on the router.
+# Forced command for the M7 Manager SSH key: that key can run only these charge-limit actions, nothing else on the router.
 G=/usr/bin/glbattlimit
 # Match the raw string first: nothing that is not an exact whitelisted command ever reaches word splitting.
 case "$SSH_ORIGINAL_COMMAND" in

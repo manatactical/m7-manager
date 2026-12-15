@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "Mudi7Manager",
-    platforms: [.macOS(.v13)],
-    targets: [.executableTarget(name: "Mudi7Manager")]
+    name: "M7Manager",
+    platforms: [.macOS("15.0")],
+    targets: [.executableTarget(name: "M7Manager")]
 )

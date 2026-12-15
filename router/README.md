@@ -5,7 +5,7 @@ configurable state of charge while the router keeps running from USB-C power —
 so you no longer have to pull the battery out for stationary 24/7 operation,
 and the UPS behaviour during a power blip stays intact.
 
-Using a Mac? The [Mudi 7 Manager app](../README.md) installs and controls this
+Using a Mac? The [M7 Manager app](../README.md) installs and controls this
 script for you, no SSH needed. This page is for everyone else, and for anyone
 who wants the details.
 
@@ -61,6 +61,9 @@ install the script and run `on` again. Type `exit` to leave SSH.
 ## Install
 
 ### Option A — package, no SSH needed
+
+> This installs the original upstream v1.0.0: no `full` command and the limit
+> does not come back after a reboot. Use Option B for the current script.
 
 Download
 [`glbattlimit_1.0.0-1_all.ipk`](https://github.com/ChiliApple/mudi7-battery-limit/releases/latest)
@@ -237,7 +240,7 @@ restore the factory state.
 ## Uninstall
 
 ```sh
-glbattlimit off; rm -f /usr/bin/glbattlimit /tmp/glbattlimit.pid /tmp/glbattlimit.limit; echo "glbattlimit removed"
+glbattlimit off && rm -f /usr/bin/glbattlimit /tmp/glbattlimit.pid /tmp/glbattlimit.limit; echo "glbattlimit removed"
 ```
 
 `off` stops the watcher, restores the factory CV value and removes
@@ -251,7 +254,7 @@ running and re-applies the limit on the next plug-in.
 If you used the Mac app, also remove its key and wrapper from the router:
 
 ```sh
-sed -i '/ mudi7-manager$/d' /etc/dropbear/authorized_keys; rm -f /usr/bin/glbattlimit-ssh
+sed -i '/ m7-manager$/d' /etc/dropbear/authorized_keys; rm -f /usr/bin/glbattlimit-ssh
 ```
 
 To remove the app from the Mac, see [../README.md](../README.md#uninstall).

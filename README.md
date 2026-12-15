@@ -1,4 +1,4 @@
-# Mudi 7 Manager
+# M7 Manager
 
 A macOS menu bar app for the **GL.iNet Mudi 7 (GL-E5800)**. It sets a charge
 limit so the battery stops charging at a level you choose (70-90 %) while the
@@ -19,12 +19,12 @@ Tested on firmware **4.8.5**.
 
 ## Tutorial
 
-You need a Mac with macOS 13 or newer, and a Mudi 7 (GL-E5800) on firmware
+You need a Mac with macOS 15 (Sequoia) or newer, and a Mudi 7 (GL-E5800) on firmware
 4.8.x.
 
 1. Download
-   [**Mudi7Manager.dmg**](https://github.com/manatactical/mudi7-battery-limit/releases/latest/download/Mudi7Manager.dmg),
-   open it and drag **Mudi 7 Manager** into **Applications**. Open the app. An
+   [**M7Manager.dmg**](https://github.com/manatactical/mudi7-battery-limit/releases/latest/download/M7Manager.dmg),
+   open it and drag **M7 Manager** into **Applications**. Open the app. An
    icon appears in the menu bar (there is no Dock icon).
 2. Connect the Mac to the Mudi 7 (Wi-Fi or LAN). Click the menu bar icon, keep
    the router address (`192.168.8.1` unless you changed it), type your router
@@ -34,18 +34,47 @@ You need a Mac with macOS 13 or newer, and a Mudi 7 (GL-E5800) on firmware
    unplug the charger. **Release limit** charges normally again. **Full
    charge** charges to 100 % once, then the limit comes back.
 
-After a router firmware update, open the settings (cogwheel) -> **Router
-setup...** and click **Set up** again.
+After a router firmware update, open the settings (cogwheel) -> **Router**
+-> **Run setup again...** and click **Set up**.
 
 The percentages in the app are the ones the router's own screen and Admin
 Panel show (the "GUI" scale). The charge-limit script converts them for you.
 
 ## Settings
 
-By default the menu bar shows the network type badge and signal bars, plus an
-orange battery glyph when the battery is below 35 %. The cogwheel opens the
-settings: badge, bars, battery icon (never / below 35 % / always) and battery %
-are configurable, and the Details toggle lives there too.
+The cogwheel opens the settings window, with five tabs:
+
+- **Popover**: show or hide each section (status, charge limit controls, data
+  usage, live speed, top devices, temperatures) and switch to detailed info.
+- **Menu Bar**: a mockup of the menu bar. Drag items (network type badge,
+  signal bars, battery icon, battery %, data limit warning, battery and CPU
+  temperature) into it, reorder
+  them, or drag them out to remove them (right-click works too). The battery
+  icon can show always or only below 35 %. With nothing to show, the app logo
+  appears. By default: badge, signal bars and the warning, plus a battery glyph
+  below 35 %.
+- **Speed Test**: run a speed test from the Mac.
+- **Router**: the router address and **Run setup again...**.
+- **About**: version and links.
+
+## Data usage, speed and speed test
+
+Below the charge limit the popover shows:
+
+- **Data**: the SIM's usage from the router's data limit, e.g. "12.3 GB of
+  50 GB, resets monthly on the 1st". Set the limit in the GL.iNet Admin Panel
+  under Internet -> data limit; without one, the total used is shown.
+- **Speed**: live download and upload of all devices on the router.
+- **Top devices**: the three devices that used the most data.
+- **Menu bar warning**: an orange alert icon from 80 % of the data limit, red at
+  100 %.
+
+The data section, live speed, top devices and the warning can be turned off in
+the settings.
+
+**Speed test** (Settings -> Speed Test): runs macOS's `networkQuality` on the
+Mac, so it measures the Mac's Wi-Fi plus the 5G link. It uses data (a 5G test
+can use several hundred MB) and can be cancelled.
 
 ## How it works
 
@@ -66,25 +95,35 @@ command="/usr/bin/glbattlimit-ssh",no-port-forwarding,no-agent-forwarding,no-X11
 
 That key can only run `status`, `off`, `full` and `on 50-100 gui`. It gives no
 shell and no tunnels. The key lives in
-`~/Library/Application Support/Mudi7Manager/`. If a limit is armed when the
-script is updated, setup releases it and arms it again.
+`~/Library/Application Support/M7Manager/`. If a limit is armed when the
+script is updated, setup restarts it with the new script.
 
-The admin password is stored in the macOS Keychain (item `mudi-router`). The
+The admin password is stored in the macOS Keychain (item `m7-router`). The
 app uses it for setup and for GL.iNet's JSON-RPC API: signal
 (`modem.get_cell_info`, tested on the Quectel RG650V) and battery
 (`system.get_status` -> `system.mcu.charge_percent`), polled every 5 s. A modem
 failure never affects the battery status. This password is full admin access to
-the router, so it is only kept in the Keychain.
+the router, so it is only kept in the Keychain. Before each login to the web
+API, the app checks over SSH (with the pinned host key) that the host really is
+your router, so the password hash is never sent to another device that happens
+to answer on `192.168.8.1`.
 
 ## Uninstall
 
-On the Mac, delete the app from Applications and delete
-`~/Library/Application Support/Mudi7Manager`.
+1. In the app, click **Release limit** (it reads **No limit** once released) so
+   charging is normal again.
+2. Quit the app and delete it from Applications.
+3. On the Mac, delete `~/Library/Application Support/M7Manager` and the saved
+   router password:
+
+   ```sh
+   security delete-generic-password -s m7-router -a root
+   ```
 
 To also remove the app's key and wrapper from the router (over SSH):
 
 ```sh
-sed -i '/ mudi7-manager$/d' /etc/dropbear/authorized_keys; rm -f /usr/bin/glbattlimit-ssh
+sed -i '/ m7-manager$/d' /etc/dropbear/authorized_keys; rm -f /usr/bin/glbattlimit-ssh
 ```
 
 To remove the charge-limit script itself from the router, see
@@ -95,12 +134,24 @@ To remove the charge-limit script itself from the router, see
 For developers. Needs Xcode command line tools.
 
 ```sh
-./run.sh   # builds "build/Mudi 7 Manager.app" (ad-hoc signed) and launches it with logs
+./run.sh   # builds "build/M7 Manager.app" (universal, ad-hoc signed) and launches it with logs
+```
+
+`./run.sh` is the way to build it yourself; it needs no Apple Developer account.
+Each build runs the app's self test first and fails if it does not pass.
+
+`build-dev.sh` and `build-release.sh` sign with a Developer ID certificate, and
+the release script also notarizes. They are configured through environment
+variables (the defaults are the maintainer's), so with your own account:
+
+```sh
+SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" TEAM_ID=TEAMID \
 NOTARY_PROFILE=<profile> ./build-release.sh   # notarized DMG
 ```
 
 `NOTARY_PROFILE` is the name of your `xcrun notarytool store-credentials`
-profile.
+profile. Output goes to `~/Documents/Coding/Releases/M7Manager`, or to
+`RELEASE_DIR` if set.
 
 ## Prefer a web GUI?
 
