@@ -9,6 +9,12 @@ Using a Mac? The [M7 Manager app](../README.md) installs and controls this
 script for you, no SSH needed. This page is for everyone else, and for anyone
 who wants the details.
 
+> [!WARNING]
+> **Unofficial third-party script**, not affiliated with GL.iNet. It changes how
+> the Mudi 7 charges its battery. The author is not responsible for any damage
+> to the device, its battery or anything else, or for a lost warranty. **You use
+> it at your own risk.** See [Disclaimer](#disclaimer).
+
 Tested on firmware **4.8.5**. No kernel module, no patched firmware: a single
 POSIX shell script writing to sysfs attributes that the stock drivers already
 expose. The only things written to flash are the armed limit
@@ -347,7 +353,9 @@ threshold. Even so: it writes to charger registers that the vendor daemon also
 manages, and GL.iNet's warranty terms exclude devices where *"the software has
 been manipulated"*. Their warranty covers hardware rather than software
 elements, and third-party plug-ins are explicitly outside their support scope.
-Use at your own risk.
+This is a third-party tool. The author is not responsible for any damage to
+the device, its battery or anything else, for data loss, or for a lost warranty.
+You use it entirely at your own risk.
 
 ## Credits
 

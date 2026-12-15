@@ -1891,7 +1891,28 @@ private final class SettingsTabs: NSTabViewController {
     private var chargeTimer: Timer?
     private var chargeFrame = 0
 
+    /// Shown once, before the user can change anything on the router; Quit leaves it unaccepted for next launch.
+    private func acceptDisclaimer() -> Bool {
+        let key = "acceptedDisclaimer"
+        if UserDefaults.standard.bool(forKey: key) { return true }
+        NSApp.activate(ignoringOtherApps: true)   // accessory app: the alert would open behind other windows
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = "Use at your own risk"
+        a.informativeText = """
+            M7 Manager is an unofficial third-party app, not affiliated with GL.iNet. It changes how your Mudi 7 charges its battery.
+
+            The author is not responsible for any damage to the device, its battery or anything else, for data loss, or for a lost warranty. You use it entirely at your own risk.
+            """
+        a.addButton(withTitle: "I Understand")
+        a.addButton(withTitle: "Quit")
+        guard a.runModal() == .alertFirstButtonReturn else { return false }
+        UserDefaults.standard.set(true, forKey: key)
+        return true
+    }
+
     func applicationDidFinishLaunching(_ n: Notification) {
+        guard acceptDisclaimer() else { NSApp.terminate(nil); return }
         let host = NSHostingView(rootView: MenuView(
             router: router,
             openSettings: { [weak self] in self?.showSettings() },

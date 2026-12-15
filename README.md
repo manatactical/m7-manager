@@ -15,6 +15,12 @@ No Terminal, no Xcode, no command-line tools needed.
 
 Tested on firmware **4.8.5**.
 
+> [!WARNING]
+> **Unofficial third-party app**, not affiliated with GL.iNet. It changes how
+> the Mudi 7 charges its battery. The author is not responsible for any damage
+> to the device, its battery or anything else, or for a lost warranty. **You use
+> it at your own risk.** See [Disclaimer](#disclaimer).
+
 ---
 
 ## Tutorial
@@ -155,7 +161,9 @@ threshold. Even so: it writes to charger registers that the vendor daemon also
 manages, and GL.iNet's warranty terms exclude devices where *"the software has
 been manipulated"*. Their warranty covers hardware rather than software
 elements, and third-party plug-ins are explicitly outside their support scope.
-Use at your own risk.
+This is a third-party tool. The author is not responsible for any damage to
+the device, its battery or anything else, for data loss, or for a lost warranty.
+You use it entirely at your own risk.
 
 ## Credits
 
