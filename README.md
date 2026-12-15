@@ -23,6 +23,110 @@ Stays armed across unplug/replug and reboot until 'glbattlimit off'.
 > The script understands both scales. See
 > [The two percentage scales](#the-two-percentage-scales) before picking a number.
 
+**New here?** Follow the [Tutorial](#tutorial) below. It takes about 10 minutes.
+
+---
+
+## Tutorial
+
+You set this up once. You need a Mudi 7 on firmware 4.8.x and a computer on its
+Wi-Fi or LAN. The Mac app is optional.
+
+### 1. Connect to the router over SSH
+
+SSH is on by default on GL.iNet routers. The login is `root` and the password is
+your Admin Panel password. Open a terminal (on macOS: **Terminal**, on Windows:
+**PowerShell**) and run:
+
+```sh
+ssh root@192.168.8.1
+```
+
+Type `yes` if it asks about the host key, then enter the password. You should
+see a prompt starting with `root@`. If you changed the router address, use that one
+instead of `192.168.8.1`.
+
+### 2. Install the script on the router
+
+Paste this line into the SSH session:
+
+```sh
+wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/mudi7-battery-limit/main/glbattlimit && chmod +x /usr/bin/glbattlimit && glbattlimit status
+```
+
+It should print a block of lines ending with `Buck vreg`. If it does not, run
+the line again.
+
+### 3. Turn the limit on
+
+```sh
+glbattlimit on 80 gui
+```
+
+This stops charging at about **80 % as shown on the touchscreen**. Replace `80`
+with any value from 70 to 90. Check it any time with `glbattlimit status`.
+
+That's it. The limit stays on through reboots and when you unplug or replug the
+charger. To charge to 100 % again, run `glbattlimit off`. To charge to 100 %
+just once (before a trip), run `glbattlimit full`. Type `exit` to leave SSH.
+
+> After a **firmware update**, repeat step 2 and step 3.
+
+### 4. Optional: the Mac menu bar app
+
+**Mudi 7 Manager** shows signal and battery in the menu bar and switches the
+limit with one click, so you never need SSH again. It needs macOS 13 or newer and
+the script from step 2 on the router.
+
+1. Install Apple's command line tools (skip if you have Xcode). Click
+   **Install** in the window that opens:
+
+   ```sh
+   xcode-select --install
+   ```
+
+2. Let the Mac log in to the router without a password. Run these on the
+   **Mac**, not in the SSH session. Press Enter at every question of
+   `ssh-keygen`, and type the router password when asked:
+
+   ```sh
+   [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519
+   ssh-copy-id root@192.168.8.1
+   ssh root@192.168.8.1 glbattlimit status
+   ```
+
+   The last line must print the status **without** asking for a password.
+
+3. Save the router password in the macOS Keychain, so the app can read signal
+   and battery. Type the password when asked:
+
+   ```sh
+   security add-generic-password -s mudi-router -a root -w
+   ```
+
+4. Download, build and start the app:
+
+   ```sh
+   git clone https://github.com/manatactical/mudi7-battery-limit.git
+   cd mudi7-battery-limit/Mudi7Manager && ./run.sh
+   ```
+
+   The icon appears in the menu bar. If macOS asks whether the app may use the
+   Keychain item, click **Always Allow**.
+
+5. To keep the app, press `Ctrl+C` in the terminal to stop it, then copy it to
+   Applications and open it from there:
+
+   ```sh
+   cp -R "build/Mudi 7 Manager.app" /Applications/ && open "/Applications/Mudi 7 Manager.app"
+   ```
+
+   To start it at login: **System Settings** → **General** → **Login Items** →
+   **+** → **Mudi 7 Manager**.
+
+Click the icon and pick a target (70–90 %) or **Release limit**. The cogwheel
+opens the settings. More details: [macOS menu bar app](#macos-menu-bar-app).
+
 ---
 
 ## Install
