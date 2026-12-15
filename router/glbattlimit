@@ -168,14 +168,13 @@ watcher_pids() {
 stop_watcher() {
     pids=$(watcher_pids)
     [ -z "$pids" ] || kill $pids 2>/dev/null || true
-    n=0
+    t=$(( $(uptime_s) + 3 ))   # whole-second uptime: +3 keeps the old minimum of 2 s
     live=""
-    while [ "$n" -lt 2 ]; do
+    while :; do
         live=""
         for p in $pids; do kill -0 "$p" 2>/dev/null && live="$live $p"; done
-        [ -z "$live" ] && break
-        sleep 1
-        n=$((n + 1))
+        [ -z "$live" ] || [ "$(uptime_s)" -ge "$t" ] && break
+        nap
     done
     # Safety net: the watcher sleeps via `wait`, so TERM normally lands at once.
     # A watcher from an older script version still defers it for its whole
@@ -219,6 +218,9 @@ remove_init() {
 }
 
 uptime_s() { cut -d. -f1 /proc/uptime; }
+# Short poll step so `on`/`off` return as soon as the watcher is gone or up;
+# a BusyBox built without fractional sleep falls back to whole seconds.
+nap() { sleep 0.1 2>/dev/null || sleep 1; }
 
 # $2 = "settle": treat the charger as freshly plugged (boot / replug), so the
 # watcher waits before touching anything. Without it (manual `on`), the limit
@@ -344,7 +346,8 @@ case "$1" in
     echo "$l" > "$CONF"
     install_init
     start_watcher "$l"
-    sleep 2
+    t=$(( $(uptime_s) + 3 ))   # whole-second uptime: +3 keeps the old minimum of 2 s
+    until [ -s "$PIDF" ] || [ "$(uptime_s)" -ge "$t" ]; do nap; done
     echo "Charge limit active: $l % gauge / ~$(gauge2gui $l) % GUI"
     echo "Currently: $(cap) % gauge / ~$(gauge2gui $(cap)) % GUI"
     if [ "$(online)" != "1" ]; then

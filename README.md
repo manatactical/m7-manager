@@ -1,429 +1,112 @@
-# mudi7-battery-limit
+# Mudi 7 Manager
 
-Charge limit for the **GL.iNet Mudi 7 (GL-E5800)**. Stops charging at a
-configurable state of charge while the router keeps running from USB-C power —
-so you no longer have to pull the battery out for stationary 24/7 operation,
-and the UPS behaviour during a power blip stays intact.
+A macOS menu bar app for the **GL.iNet Mudi 7 (GL-E5800)**. It sets a charge
+limit so the battery stops charging at a level you choose (70-90 %) while the
+router keeps running from USB-C power. No more pulling the battery out for
+stationary 24/7 use, and the UPS behaviour during a power blip stays intact.
 
-Tested on firmware **4.8.5**. No kernel module, no patched firmware: a single
-POSIX shell script writing to sysfs attributes that the stock drivers already
-expose. The only things written to flash are the armed limit
-(`/etc/glbattlimit.conf`) and a small init script, both created by `on` and
-removed by `off`.
+It also shows the network type, signal bars and battery level in the menu bar.
 
-```
-# glbattlimit on 80 gui
-GUI 80 % -> gauge 71 % (estimate, see README)
-Charge limit active: 71 % gauge / ~80 % GUI
-Currently: 65 % gauge / ~71 % GUI
-Stays armed across unplug/replug and reboot until 'glbattlimit off'.
-```
+No Terminal, no Xcode, no command-line tools needed.
 
-> **The router displays a different percentage than the fuel gauge reports.**
-> The script understands both scales. See
-> [The two percentage scales](#the-two-percentage-scales) before picking a number.
+> No Mac? The charge limit also works without the app. See
+> [router/README.md](router/README.md) for the script, the command line and
+> SSH install.
 
-**New here?** Follow the [Tutorial](#tutorial) below. It takes about 10 minutes.
+Tested on firmware **4.8.5**.
 
 ---
 
 ## Tutorial
 
-You set this up once. You need a Mudi 7 on firmware 4.8.x and a computer on its
-Wi-Fi or LAN. The Mac app is optional.
-
-### 1. Connect to the router over SSH
-
-SSH is on by default on GL.iNet routers. The login is `root` and the password is
-your Admin Panel password. Open a terminal (on macOS: **Terminal**, on Windows:
-**PowerShell**) and run:
-
-```sh
-ssh root@192.168.8.1
-```
-
-Type `yes` if it asks about the host key, then enter the password. You should
-see a prompt starting with `root@`. If you changed the router address, use that one
-instead of `192.168.8.1`.
-
-### 2. Install the script on the router
-
-Paste this line into the SSH session:
-
-```sh
-wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/mudi7-battery-limit/main/glbattlimit && chmod +x /usr/bin/glbattlimit && glbattlimit status
-```
-
-It should print a block of lines ending with `Buck vreg`. If it does not, run
-the line again.
-
-### 3. Turn the limit on
-
-```sh
-glbattlimit on 80 gui
-```
-
-This stops charging at about **80 % as shown on the touchscreen**. Replace `80`
-with any value from 70 to 90. Check it any time with `glbattlimit status`.
-
-That's it. The limit stays on through reboots and when you unplug or replug the
-charger. To charge to 100 % again, run `glbattlimit off`. To charge to 100 %
-just once (before a trip), run `glbattlimit full`. Type `exit` to leave SSH.
-
-> After a **firmware update**, repeat step 2 and step 3.
-
-### 4. Optional: the Mac menu bar app
-
-**Mudi 7 Manager** shows signal and battery in the menu bar and switches the
-limit with one click, so you never need SSH again. It needs macOS 13 or newer and
-the script from step 2 on the router.
-
-1. Install Apple's command line tools (skip if you have Xcode). Click
-   **Install** in the window that opens:
-
-   ```sh
-   xcode-select --install
-   ```
-
-2. Let the Mac log in to the router without a password. Run these on the
-   **Mac**, not in the SSH session. Press Enter at every question of
-   `ssh-keygen`, and type the router password when asked:
-
-   ```sh
-   [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519
-   ssh-copy-id root@192.168.8.1
-   ssh root@192.168.8.1 glbattlimit status
-   ```
-
-   The last line must print the status **without** asking for a password.
-
-3. Save the router password in the macOS Keychain, so the app can read signal
-   and battery. Type the password when asked:
-
-   ```sh
-   security add-generic-password -s mudi-router -a root -w
-   ```
-
-4. Download, build and start the app:
-
-   ```sh
-   git clone https://github.com/manatactical/mudi7-battery-limit.git
-   cd mudi7-battery-limit/Mudi7Manager && ./run.sh
-   ```
-
-   The icon appears in the menu bar. If macOS asks whether the app may use the
-   Keychain item, click **Always Allow**.
-
-5. To keep the app, press `Ctrl+C` in the terminal to stop it, then copy it to
-   Applications and open it from there:
-
-   ```sh
-   cp -R "build/Mudi 7 Manager.app" /Applications/ && open "/Applications/Mudi 7 Manager.app"
-   ```
-
-   To start it at login: **System Settings** → **General** → **Login Items** →
-   **+** → **Mudi 7 Manager**.
-
-Click the icon and pick a target (70–90 %) or **Release limit**. The cogwheel
-opens the settings. More details: [macOS menu bar app](#macos-menu-bar-app).
-
----
-
-## Install
-
-### Option A — package, no SSH needed
-
-Download
-[`glbattlimit_1.0.0-1_all.ipk`](https://github.com/manatactical/mudi7-battery-limit/releases/latest)
-and install it from the router's web interface:
-
-**LuCI** (Admin Panel → System → Advanced Settings) → **System** → **Software** →
-**Upload Package…**
-
-LuCI will warn that the source is untrusted and show the checksums — that is
-normal for any manually uploaded package, since opkg only verifies signatures on
-feed indexes, not on individual files. Compare the MD5 against the release page
-and continue.
-
-Verified working on firmware 4.8.5: the package then appears in the GL.iNet
-Admin Panel under **APPLICATIONS → Plug-ins** with an uninstall button.
-Uninstalling releases the limit first, so the charger returns to its factory
-state even when removed from the GUI. The size column may read *unknown* there —
-that value comes from a feed index, which a manually installed package has none
-of.
-
-Or install over SSH:
-
-```sh
-cd /tmp && wget -O gbl.ipk https://github.com/manatactical/mudi7-battery-limit/releases/download/v1.0.0/glbattlimit_1.0.0-1_all.ipk && opkg install gbl.ipk
-```
-
-### Option B — script, via SSH
-
-```sh
-wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/mudi7-battery-limit/main/glbattlimit && chmod +x /usr/bin/glbattlimit && glbattlimit status
-```
-
-`status` must print a complete block ending with the `Buck vreg` line. If it
-does not, the download was incomplete — do not use the file.
-
-`wget` on OpenWrt may report a **smaller** transfer size than the file actually
-has, because GitHub serves the raw file gzip-compressed. Check the file, not
-the transfer counter:
-
-```sh
-wc -c /usr/bin/glbattlimit; sh -n /usr/bin/glbattlimit && echo "SYNTAX OK"
-```
-
-A firmware update overwrites `/usr/bin`, so re-run the install line after
-flashing. Nothing else needs to be restored.
-
-## Usage
-
-| Command | Effect |
-|---|---|
-| `glbattlimit on [PERCENT]` | enable limit on the **gauge** scale (default 80, range 50–100) |
-| `glbattlimit on [PERCENT] gui` | enable limit on the **GUI** scale, converted automatically |
-| `glbattlimit off` | release the limit, resume normal charging |
-| `glbattlimit full` | lift the limit once, until the battery is truly full (gauge 100 % and charger done), then re-arm it automatically; a reboot, `on` or `off` cancels it |
-| `glbattlimit status` | current state in both scales, plus voltage, current and charger state |
-
-```
-# glbattlimit status
-Limit     : active (71 % gauge / ~80 % GUI, PID 26302)
-Capacity  : 65 % gauge / ~71 % GUI (estimated)
-Voltage   : 4145 mV
-Current   : 0 mA  (+charging -discharging 0=blocked)
-Charger   : online=1
-Pump      : charge_en=0  (0=off 1=bypass 2=2:1)
-Buck vreg : 3900000 uV  (factory 4400000)
-```
-
-`Current : 0 mA` together with `online=1` is the working state: the charger is
-connected, the router runs from it, and nothing flows into the cell.
-
-The limit **stays armed until you run `off`**. When the charger is unplugged,
-the watcher leaves the chargers alone and waits; when the charger is plugged
-back in, the limit is re-applied (or released, if the battery is below it)
-once the plug-in has settled — no need to run `on` again. The armed limit is saved to
-`/etc/glbattlimit.conf` and `/etc/init.d/glbattlimit` resumes it after a
-reboot. `on` also works with no charger connected: the limit applies at the
-next plug-in. After `off`, nothing runs in the background.
-
-## The two percentage scales
-
-Every value this script reads and prints comes from the **CW2217 fuel gauge**
-(`/sys/class/power_supply/cw221X-bat/capacity`). The GL.iNet web GUI and the
-touchscreen show a **different and consistently higher** number.
-
-The relationship is not a fixed offset — it is linear with a slope of about
-1.39, which is why the apparent gap grows with the state of charge. Four
-measured pairs:
-
-| gauge | GUI measured | linear fit | deviation |
-|---|---|---|---|
-| 62 | 67 | 67.0 | 0.0 |
-| 65 | 71 | 71.2 | +0.2 |
-| 71 | 80 | 79.5 | −0.5 |
-| 78 | 89 | 89.2 | +0.2 |
-
-```
-GUI = 1.3867 * gauge - 18.93
-```
-
-Extrapolated, GUI 100 % corresponds to gauge ~86 and GUI 0 % to gauge ~14 — the
-GUI stretches the usable window onto a 0–100 range. That is consistent with the
-`v42_cap` symbol inside `quec_battery`: a capacity referenced to a 4.2 V full
-charge on a cell that actually charges to 4.4 V, with the lower end near
-`min_shutdown_mv` (3400 mV).
-
-The script implements this conversion, so you can work in either scale:
-
-```sh
-glbattlimit on 71          # 71 % gauge  (~80 % GUI)
-glbattlimit on 80 gui      # 80 % GUI    -> converted to 71 % gauge
-```
-
-| GUI target | `glbattlimit on` (gauge) |
-|---|---|
-| 70 % | 64 |
-| 75 % | 68 |
-| **80 %** | **71** |
-| 85 % | 75 |
-| 90 % | 79 |
-
-One gauge point is worth about 1.4 GUI points, so not every GUI value can be
-hit exactly. Round trips are stable up to roughly 85 %; above that they can
-land one point high (GUI 90 → gauge 79 → GUI 91). `status` always prints both
-numbers, so the value that actually applies is never in doubt.
-
-### Wanted: data points near the edges
-
-The formula is validated only between gauge 62 and 78. Outside that band it is
-an extrapolation, and fuel gauges are typically non-linear near the ends — the
-line may bend below ~40 % and above ~85 %. It may also differ between units and
-with cell age.
-
-If you use this script, please help: read the number shown by the GUI or
-touchscreen, run `glbattlimit status` at the same moment, and report both.
-Pairs around **40–50 %** and **82–95 %** are the most useful.
-
-Open an [issue](https://github.com/manatactical/mudi7-battery-limit/issues) with:
-
-```
-GUI: 80    gauge: 71    charger plugged: yes    firmware: 4.8.5
-```
-
-## Update
-
-**Disable the limit first.** A running watcher is an executing shell script,
-and `ash` reads scripts incrementally rather than loading them into memory —
-replacing the file underneath a running instance leads to undefined behaviour.
-
-```sh
-glbattlimit off
-```
-
-Fetch and check the new version:
-
-```sh
-wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/mudi7-battery-limit/main/glbattlimit && chmod +x /usr/bin/glbattlimit && sh -n /usr/bin/glbattlimit && glbattlimit status
-```
-
-Re-enable with your limit:
-
-```sh
-glbattlimit on 80 gui
-```
-
-`off` restores the factory CV value before the file is replaced, so an
-interrupted update cannot leave charging blocked. Should that ever happen
-anyway, run `pkill -f 'glbattlimit _watch'` (the watcher survives unplugging
-and would re-apply the limit), then unplug and replug the charger once to
-restore the factory state.
-
-> GitHub's raw CDN caches for a few minutes. Right after a release,
-> `wget -qO- <raw-url> | wc -c` may still return the previous size.
-
-## Uninstall
-
-```sh
-glbattlimit off; rm -f /usr/bin/glbattlimit /tmp/glbattlimit.pid /tmp/glbattlimit.limit; echo "glbattlimit removed"
-```
-
-`off` stops the watcher, restores the factory CV value and removes
-`/etc/glbattlimit.conf` and the init script before the file is removed. No UCI
-section is ever created. If the file is deleted while a limit is still active,
-also run `pkill -f 'glbattlimit _watch'; rm -f /etc/glbattlimit.conf;
-/etc/init.d/glbattlimit disable; rm -f /etc/init.d/glbattlimit`, then unplug
-and replug the charger once. Unplugging alone is not enough: the watcher keeps
-running and re-applies the limit on the next plug-in.
-
-## macOS menu bar app
-
-A minimal menu bar app (macOS 13+). It offers GUI targets of 70–90 % plus
-"Release limit", and runs `glbattlimit` on the router over SSH (key auth) for
-on/off and `status` only: at launch, when the popover opens and after on/off.
-By default the menu bar shows the network type badge and signal bars, plus an orange
-battery glyph when the battery is below 35 %. The cogwheel opens the settings:
-badge, bars, battery icon (never / below 35 % / always) and battery % are
-configurable, and the Details toggle lives there too.
-
-```sh
-ssh-copy-id root@192.168.8.1      # once: the app needs passwordless key login
-security add-generic-password -s mudi-router -a root -w   # router root password, for the API
-cd Mudi7Manager && ./run.sh   # builds "build/Mudi 7 Manager.app" and launches it
-```
-
-The router address defaults to `192.168.8.1`; override it with the `MUDI_HOST`
-environment variable (`MUDI_HOST=10.0.0.1 swift run -c release`). If the file
-`~/.ssh/mudi` exists it is used as the ssh identity; point `MUDI_KEY` at another
-key file to change that (otherwise ssh uses your agent/default keys). The router
-must already have `glbattlimit` installed (see [Install](#install)).
-
-Signal (RSRP/RSRQ and network band, tested on the Quectel RG650V) and battery %
-come from the router's GL.iNet JSON-RPC API over HTTP (`modem.get_cell_info`,
-`system.get_status` → `system.mcu.charge_percent`), polled every 5 s. This needs the
-router root password in the Keychain (the `security` command above); a modem
-failure never affects the battery status.
-
-## Prefer a GUI?
-
-[**MudiModem**](https://github.com/kevinherzig/MudiModem) by Kevin Herzig
-integrates this charge limit into a full web panel for the GL.iNet Admin UI —
-a toggle with the gauge/GUI conversion shown inline, a persistent "armed" state
-that re-applies the limit automatically when the charger reconnects, and (as of
-their battery tab) a history chart of state of charge, voltage, current and
-temperature. If you want a graphical front-end rather than the CLI, install that.
-
-This repo remains the standalone, dependency-free script for anyone who wants
-just the charge limit without the wider modem toolkit.
-
-## Why
-
-The Mudi 7 has an integrated battery, and in stationary use it sits at 100 %
-around the clock. Until now the only mitigation was to physically remove the
-battery — which also removes the UPS behaviour, and means opening the cover
-repeatedly for anyone who alternates between stationary and travel use.
-
-A previously published workaround caps `constant_charge_voltage` on the
-SGM41542S buck charger from a hotplug script. That works for QC, fixed-PDO and
-BC1.2 charging, but **not for USB-PD PPS** — which is what the stock Mudi 7
-charger negotiates. This script covers the PPS case.
+You need a Mac with macOS 13 or newer, and a Mudi 7 (GL-E5800) on firmware
+4.8.x.
+
+1. Download
+   [**Mudi7Manager.dmg**](https://github.com/manatactical/mudi7-battery-limit/releases/latest/download/Mudi7Manager.dmg),
+   open it and drag **Mudi 7 Manager** into **Applications**. Open the app. An
+   icon appears in the menu bar (there is no Dock icon).
+2. Connect the Mac to the Mudi 7 (Wi-Fi or LAN). Click the menu bar icon, keep
+   the router address (`192.168.8.1` unless you changed it), type your router
+   admin password (the one for the GL.iNet Admin Panel) and click **Set up**.
+   The app installs the charge limit on the router by itself.
+3. Pick a limit (70-90 %). Done. It stays on through reboots and when you
+   unplug the charger. **Release limit** charges normally again. **Full
+   charge** charges to 100 % once, then the limit comes back.
+
+After a router firmware update, open the settings (cogwheel) -> **Router
+setup...** and click **Set up** again.
+
+The percentages in the app are the ones the router's own screen and Admin
+Panel show (the "GUI" scale). The charge-limit script converts them for you.
+
+## Settings
+
+By default the menu bar shows the network type badge and signal bars, plus an
+orange battery glyph when the battery is below 35 %. The cogwheel opens the
+settings: badge, bars, battery icon (never / below 35 % / always) and battery %
+are configurable, and the Details toggle lives there too.
 
 ## How it works
 
-The Mudi 7 charges through a two-stage architecture:
+The app offers GUI targets of 70-90 %, "Release limit" and "Full charge". The
+actual limiting is done by a small script on the router, `glbattlimit`; the
+app installs it and talks to it over SSH. See [router/README.md](router/README.md)
+for how the script works.
 
-| Chip | Role | sysfs |
-|---|---|---|
-| **SGM41600** | switched-capacitor charger, 2:1 divider, fed directly from the PPS source | `/sys/class/power_supply/sgm41600-standalone/device/sgm41600/` |
-| **SGM41542S** | buck charger with NVDC power path; supplies the system, charges on non-PPS sources | `/sys/class/power_supply/charger/device/sgm41542s/` |
-| **CW2217** | fuel gauge | `/sys/class/power_supply/cw221X-bat/` |
-| **AW35615** | USB-C / PD 3.0 controller (two ports) | `/sys/bus/i2c/drivers/aw35615/*/AW35615-*/` |
+### What setup does
 
-Under PPS the switched-capacitor charger does the work, which bypasses the
-buck's CV setting entirely. Measured: `VBUS 8792 mV / VBAT 4288 mV = 2.05`, and
-`ibus 1536 mA` against `ibat 2586 mA` — the classic 2:1 signature.
-
-When the limit is reached the script therefore does two things:
-
-1. `charge_en = 0` on the **SGM41600** turns the charge pump off. The vendor
-   daemon `quec_battery` then re-enables the buck, exactly as the SGM41600
-   datasheet requires: *"the host must disable the main charger before enabling
-   the SGM41600"*.
-2. `vreg` on the **SGM41542S** is set below the current cell voltage, so the
-   buck does not charge either.
-
-The result is **0 mA into the cell** while the router keeps running from the
-adapter:
+Over one password SSH session, **Set up** copies the bundled `glbattlimit` to
+`/usr/bin`, installs `/usr/bin/glbattlimit-ssh`, and adds a key to
+`/etc/dropbear/authorized_keys` that is restricted with:
 
 ```
-18:56:26 vnow=4008000 inow=0 cap=68
-18:56:31 vnow=4008000 inow=0 cap=68
-18:56:36 vnow=4008000 inow=0 cap=68
-...held for 60 s, no drift
+command="/usr/bin/glbattlimit-ssh",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty
 ```
 
-Both writes are restrictive only — `vreg` stays far below the cell's
-`bat_ovp_uv` of 4.4 V. Overcharging is not possible; the worst failure mode is
-that the device charges normally.
+That key can only run `status`, `off`, `full` and `on 50-100 gui`. It gives no
+shell and no tunnels. The key lives in
+`~/Library/Application Support/Mudi7Manager/`. If a limit is armed when the
+script is updated, setup releases it and arms it again.
 
-## Notes and caveats
+The admin password is stored in the macOS Keychain (item `mudi-router`). The
+app uses it for setup and for GL.iNet's JSON-RPC API: signal
+(`modem.get_cell_info`, tested on the Quectel RG650V) and battery
+(`system.get_status` -> `system.mcu.charge_percent`), polled every 5 s. A modem
+failure never affects the battery status. This password is full admin access to
+the router, so it is only kept in the Keychain.
 
-- The cell is a **4.4 V high-voltage cell** (`vreg` factory default 4400000,
-  `bat_ovp_uv` 4400000). Voltage-to-SoC rules of thumb for 4.2 V cells do not
-  apply to it.
-- `quec_battery` rewrites the charger registers on every plug **uevent**, not
-  periodically. The watcher re-applies the gate every 15 s, which covers that.
-- The armed limit lives in `/etc/glbattlimit.conf` and is resumed at boot by
-  `/etc/init.d/glbattlimit`. A firmware update replaces `/usr/bin`; reinstall
-  the script and run `on` again afterwards.
-- `set_cap` / `gl_otg.typec1.threshold` is **not** a charge limit. It is the GUI
-  setting for the minimum SoC at which USB power output is cut, and changing it
-  has no effect on charging.
-- `pd_full_mv` in `/etc/config/qlbattery` has no effect under PPS. Tested: set
-  to 4000, the cell still charged to 4.29 V at full current.
+## Uninstall
+
+On the Mac, delete the app from Applications and delete
+`~/Library/Application Support/Mudi7Manager`.
+
+To also remove the app's key and wrapper from the router (over SSH):
+
+```sh
+sed -i '/ mudi7-manager$/d' /etc/dropbear/authorized_keys; rm -f /usr/bin/glbattlimit-ssh
+```
+
+To remove the charge-limit script itself from the router, see
+[router/README.md](router/README.md#uninstall).
+
+## Build from source
+
+For developers. Needs Xcode command line tools.
+
+```sh
+./run.sh   # builds "build/Mudi 7 Manager.app" (ad-hoc signed) and launches it with logs
+NOTARY_PROFILE=<profile> ./build-release.sh   # notarized DMG
+```
+
+`NOTARY_PROFILE` is the name of your `xcrun notarytool store-credentials`
+profile.
+
+## Prefer a web GUI?
+
+[**MudiModem**](https://github.com/kevinherzig/MudiModem) by Kevin Herzig
+integrates this charge limit into a full web panel for the GL.iNet Admin UI.
+See [router/README.md](router/README.md#prefer-a-gui) for details.
 
 ## Disclaimer
 
@@ -439,10 +122,13 @@ Use at your own risk.
 
 ## Credits
 
+Fork of [ChiliApple/mudi7-battery-limit](https://github.com/ChiliApple/mudi7-battery-limit),
+which created the charge-limit script.
+
 Concurrency hardening (file lock, robust watcher teardown, owner-scoped state
 cleanup) contributed by [@jayck88](https://github.com/jayck88) via the
 [MudiModem](https://github.com/kevinherzig/MudiModem) project. Thanks!
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).

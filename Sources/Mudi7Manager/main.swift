@@ -123,6 +123,94 @@ func routerPassword() throws -> String {
     return String(decoding: d, as: UTF8.self)
 }
 
+/// Delete + add, so the item is owned by this app: a legacy item made by the `security` CLI would prompt on every read.
+func savePassword(_ pw: String) throws {
+    let data = Data(pw.utf8)
+    SecItemDelete(passwordID as CFDictionary)
+    var st = SecItemAdd(passwordID.merging([kSecValueData: data]) { $1 } as CFDictionary, nil)
+    // The delete can fail on a legacy item this app may not remove; updating it in place still works.
+    if st == errSecDuplicateItem { st = SecItemUpdate(passwordID as CFDictionary, [kSecValueData: data] as CFDictionary) }
+    guard st == errSecSuccess else { throw GLError("Could not save the password to the Keychain") }
+}
+
+let passwordID: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "mudi-router", kSecAttrAccount: "root"]
+
+/// True only for the chain app -> /usr/bin/ssh -> this process. The password is printed on stdout, so any other caller
+/// (a same-user process setting MUDI_ASKPASS=1) must get nothing, and without a Keychain access.
+func askpassAllowed() -> Bool {
+    func path(_ pid: pid_t) -> String? {
+        var b = [CChar](repeating: 0, count: 4096)
+        return proc_pidpath(pid, &b, UInt32(b.count)) > 0 ? String(cString: b) : nil
+    }
+    func parent(_ pid: pid_t) -> pid_t? {
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        return sysctl(&mib, 4, &info, &size, nil, 0) == 0 && size > 0 ? info.kp_eproc.e_ppid : nil
+    }
+    let ssh = getppid()
+    guard let me = path(getpid()), path(ssh) == "/usr/bin/ssh", let app = parent(ssh) else { return false }
+    return path(app) == me
+}
+
+let appDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Mudi7Manager")
+let keyURL = appDir.appendingPathComponent("id_ed25519")
+let pubURL = appDir.appendingPathComponent("id_ed25519.pub")
+let knownHostsURL = appDir.appendingPathComponent("known_hosts")
+
+/// The host ends up in an ssh argument and a URL: letters, digits, `.`, `-` only (no IPv6: the GL URL path does not support it), never a leading `-` (option injection).
+func validHost(_ h: String) -> Bool {
+    !h.isEmpty && !h.hasPrefix("-") && h.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || ".-".contains($0)) }
+}
+
+let heredocEnd = "MUDI7_EOF"
+let forcedCommand = #"command="/usr/bin/glbattlimit-ssh",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty"#
+
+/// The one shell script the setup session runs on the router (fed to `sh -s`). Pure, so the self test can check it.
+func setupPayload(glbattlimit: String, wrapper: String, pubkey: String) throws -> String {
+    let key = pubkey.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Strict shape: the key is embedded in a single-quoted shell string and in an authorized_keys line.
+    guard key.range(of: #"^ssh-ed25519 [A-Za-z0-9+/]+=* mudi7-manager$"#, options: .regularExpression) != nil else {
+        throw GLError("Malformed public key")
+    }
+    func body(_ s: String) throws -> String {
+        if s.split(whereSeparator: \.isNewline).contains(Substring(heredocEnd)) { throw GLError("Bundled script contains the setup delimiter") }
+        return s.hasSuffix("\n") ? s : s + "\n"
+    }
+    let main = try body(glbattlimit), ssh = try body(wrapper)
+    return #"""
+    set -e
+    D=/usr/bin
+    K=/etc/dropbear/authorized_keys
+    trap 'rm -f $D/glbattlimit.new $D/glbattlimit-ssh.new $K.new' EXIT
+    cat > $D/glbattlimit.new <<'MUDI7_EOF'
+    \#(main)MUDI7_EOF
+    cat > $D/glbattlimit-ssh.new <<'MUDI7_EOF'
+    \#(ssh)MUDI7_EOF
+    sh -n $D/glbattlimit.new
+    sh -n $D/glbattlimit-ssh.new
+    chmod 755 $D/glbattlimit.new $D/glbattlimit-ssh.new
+    a=$(cat /etc/glbattlimit.conf 2>/dev/null || true)
+    case "$a" in ''|*[!0-9]*) a= ;; esac
+    c=
+    if ! cmp -s $D/glbattlimit.new $D/glbattlimit; then mv $D/glbattlimit.new $D/glbattlimit; c=1; fi
+    # mv gives the running watcher its old inode; `on` with the saved gauge value then stops it and restarts with the new script.
+    # Also re-arm an armed limit with no live watcher, so a retry heals a previous setup whose `on` failed.
+    # Never run `off` first: it deletes the conf, and a failed `on` would lose the limit for good.
+    if [ -n "$a" ] && { [ -n "$c" ] || ! kill -0 "$(cat /tmp/glbattlimit.pid 2>/dev/null)" 2>/dev/null; }; then
+        $D/glbattlimit on "$a" </dev/null
+    fi
+    mv $D/glbattlimit-ssh.new $D/glbattlimit-ssh
+    touch $K
+    chmod 600 $K
+    r=0; grep -v ' mudi7-manager$' $K > $K.new || r=$?; [ "$r" -le 1 ]
+    echo '\#(forcedCommand) \#(key)' >> $K.new
+    chmod 600 $K.new
+    mv $K.new $K
+    echo MUDI7_SETUP_OK
+
+    """#
+}
+
 /// GL.iNet JSON-RPC client; the session id is cached and renewed only when the router reports it expired.
 actor GL {
     let host: String
@@ -135,7 +223,7 @@ actor GL {
         uc.scheme = "http"
         uc.host = host
         uc.path = "/rpc"
-        guard let url = uc.url else { throw GLError("Bad MUDI_HOST") }
+        guard let url = uc.url else { throw GLError("Bad router address") }
         var req = URLRequest(url: url, timeoutInterval: 5)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -261,37 +349,65 @@ func selfTest() -> Int32 {
     check(!bar(.never, b: 20).battery && bar(.always, b: 80).battery, "bar: battery mode never/always")
     check(bar(.never, b: 80, badge: false, sig: false).bars, "bar: all off falls back to bars")
     check(bar(.never, b: 80, pct: true).percent && !bar(.never, b: nil, pct: true).percent, "bar: percent needs battery")
+    check(["192.168.8.1", "mudi.lan"].allSatisfy(validHost), "host: valid addresses")
+    check(!["-oProxyCommand=x", "a b", "a;b", "fe80::1", ""].contains(where: validHost), "host: option injection and junk rejected")
+    let pub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDummyKey0123456789 mudi7-manager"
+    let payload = try? setupPayload(glbattlimit: "#!/bin/sh\necho a", wrapper: "#!/bin/sh\necho b\n", pubkey: pub + "\n")
+    check(payload?.contains(forcedCommand + " " + pub) == true && payload?.hasSuffix("echo MUDI7_SETUP_OK\n") == true
+          && payload?.contains("|| r=$?; [ \"$r\" -le 1 ]") == true
+          && payload?.contains("glbattlimit off") == false && payload?.contains(#"glbattlimit on "$a" </dev/null"#) == true, "payload: restricted key line, grep status check, OK marker")
+    check((try? setupPayload(glbattlimit: "x\n\(heredocEnd)\ny", wrapper: "y", pubkey: pub)) == nil
+          && (try? setupPayload(glbattlimit: "x", wrapper: "\(heredocEnd)", pubkey: pub)) == nil, "payload: delimiter in script rejected")
+    check(["ssh-rsa AAAA mudi7-manager", pub + "'; reboot; '", "ssh-ed25519 AAAA other"].allSatisfy { (try? setupPayload(glbattlimit: "x", wrapper: "y", pubkey: $0)) == nil }, "payload: malformed key rejected")
     return failures == 0 ? 0 : 1
 }
 
-/// Runs `ssh root@host <cmd>` off the main thread. On failure `out` is the first line of the error text.
-func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
+/// Runs /usr/bin/ssh off the main thread and returns its exit status and output. `input` is piped to stdin.
+func runSSH(_ args: [String], input: Data? = nil, env: [String: String] = [:], timeout: TimeInterval = 20) async -> (status: Int32, out: String, err: String) {
     await withCheckedContinuation { cont in
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        // A dedicated router key is used only if present; otherwise ssh falls back to agent/default keys.
-        let keyPath = NSString(string: ProcessInfo.processInfo.environment["MUDI_KEY"] ?? "~/.ssh/mudi").expandingTildeInPath
-        let keyArgs = FileManager.default.fileExists(atPath: keyPath) ? ["-i", keyPath] : []
-        p.arguments = keyArgs + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-                                  "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
-                                  "-o", "ControlMaster=no", "-o", "ControlPath=none", "root@\(host)"] + cmd
-        let o = Pipe(), e = Pipe()
-        p.standardInput = FileHandle.nullDevice
+        p.arguments = args
+        if !env.isEmpty { p.environment = ProcessInfo.processInfo.environment.merging(env) { $1 } }
+        let i = Pipe(), o = Pipe(), e = Pipe()
+        p.standardInput = input == nil ? FileHandle.nullDevice : i
         p.standardOutput = o
         p.standardError = e
         // Hard deadline so `busy` always clears; termination then reaches the handler, which resumes exactly once.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 20) { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if p.isRunning { p.terminate() } }
         p.terminationHandler = { p in
             let out = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             let err = String(decoding: e.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            if p.terminationStatus == 0 { return cont.resume(returning: (true, out)) }
-            // The script reports its own errors on stdout; ssh failures land on stderr.
-            let text = err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? out : err
-            let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "ssh exited with \(p.terminationStatus)"
-            cont.resume(returning: (false, first))
+            cont.resume(returning: (p.terminationStatus, out, err))
         }
-        do { try p.run() } catch { cont.resume(returning: (false, error.localizedDescription)) }
+        do { try p.run() } catch { return cont.resume(returning: (-1, "", error.localizedDescription)) }
+        if let input {
+            // Off-thread: the write blocks until ssh reads. A failed write means ssh already exited, and its status reports why.
+            DispatchQueue.global().async {
+                try? i.fileHandleForWriting.write(contentsOf: input)
+                try? i.fileHandleForWriting.close()
+            }
+        }
     }
+}
+
+/// Runs `ssh root@host <cmd>` with the app's restricted key. On failure `out` is the first line of the error text.
+func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
+    let r = await runSSH(["-F", "/dev/null", "-i", keyURL.path, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR",
+                          "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\"\(knownHostsURL.path)\"",
+                          "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+                          "-o", "ControlMaster=no", "-o", "ControlPath=none", "root@\(host)"] + cmd)
+    if r.status == 0 { return (true, r.out) }
+    // The script reports its own errors on stdout; ssh failures land on stderr.
+    let text = r.err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? r.out : r.err
+    if text.contains("Permission denied (") { return (false, "The router rejected this Mac's key. Open Settings, then Router setup, to install it again.") }
+    if text.contains("HOST IDENTIFICATION HAS CHANGED") || text.contains("Host key verification failed") {
+        return (false, "The router's identity changed. Open Settings, then Router setup.")
+    }
+    if text.contains("glbattlimit-ssh: not found") || text.contains("glbattlimit: not found") {
+        return (false, "The charge limit is missing on the router (firmware update?). Open Settings, then Router setup.")
+    }
+    return (false, text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "ssh exited with \(r.status)")
 }
 
 @MainActor final class Router: ObservableObject {
@@ -301,10 +417,17 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     @Published var battery: Int?    // GUI %, live from the API
     @Published var error: String?
     @Published var busy = false
-    let host = ProcessInfo.processInfo.environment["MUDI_HOST"] ?? "192.168.8.1"
-    private lazy var gl = GL(host: host)
+    @Published var needsSetup = !FileManager.default.fileExists(atPath: keyURL.path)
+    @Published var setupMessage: String?
+    @Published var setupError: String?
+    @Published var hostKeyChanged = false
+    private(set) var host: String
+    private var gl: GL
 
     init() {
+        let saved = UserDefaults.standard.string(forKey: "routerHost") ?? ""
+        host = validHost(saved) ? saved : "192.168.8.1"
+        gl = GL(host: host)
         // SSH `status` runs only at launch, when the popover opens and after on/off; the API covers live data.
         Task { await run(["status"]) }
         // Independent of `busy`: API polling never waits on, or reports into, the SSH path.
@@ -328,12 +451,11 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     }
 
     func run(_ cmd: [String]) async {
-        guard !busy else { return }
+        guard !busy, !needsSetup else { return }
         busy = true
         defer { busy = false }
-        // on/off and the follow-up status share one SSH session: each handshake costs about a second.
-        let r = cmd[0] == "status" ? await ssh(host, ["glbattlimit", "status"])
-            : await ssh(host, ["o=$(glbattlimit \(cmd.joined(separator: " ")))", "||", "{ echo \"$o\"; exit 1; };", "glbattlimit", "status"])
+        // The router-side forced command allows exactly these words and appends `status`, so one SSH session does both.
+        let r = await ssh(host, [cmd.joined(separator: " ")])
         guard r.ok else {
             error = r.out
             if cmd[0] == "status" { status = nil }
@@ -345,6 +467,101 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         } else {
             status = s
             error = nil
+        }
+    }
+
+    func beginSetup() {
+        setupError = nil
+        setupMessage = nil
+        needsSetup = true
+    }
+
+    func trustNewRouter() {
+        try? FileManager.default.removeItem(at: knownHostsURL)
+        hostKeyChanged = false
+        setupError = nil
+    }
+
+    /// One password-authenticated ssh session installs glbattlimit and a forced-command key; then a restricted `status` proves it works.
+    func setup(host h: String, password: String) async {
+        guard !busy else { return }
+        let h = h.trimmingCharacters(in: .whitespaces)
+        guard validHost(h) else { setupError = "Enter the router address, for example 192.168.8.1."; return }
+        busy = true
+        defer { busy = false; setupMessage = nil }
+        setupError = nil
+        hostKeyChanged = false
+        let fm = FileManager.default
+        var generated = false, savedNew = false, installed = false
+        // The askpass helper reads the Keychain, so the new password is stored first and rolled back unless the install succeeded.
+        let previous = password.isEmpty ? nil : try? routerPassword()
+        do {
+            if !password.isEmpty { try savePassword(password); savedNew = true }
+            else if (try? routerPassword()) == nil { throw GLError("Enter the router admin password.") }
+            if !fm.fileExists(atPath: keyURL.path) || !fm.fileExists(atPath: pubURL.path) {
+                setupMessage = "Creating the key..."
+                try fm.createDirectory(at: appDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try? fm.removeItem(at: keyURL)
+                try? fm.removeItem(at: pubURL)
+                let k = Process()
+                k.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+                k.arguments = ["-q", "-t", "ed25519", "-N", "", "-C", "mudi7-manager", "-f", keyURL.path]
+                try k.run()
+                k.waitUntilExit()
+                guard k.terminationStatus == 0 else { throw GLError("Could not create the SSH key.") }
+                generated = true
+            }
+            guard let a = Bundle.main.url(forResource: "glbattlimit", withExtension: nil),
+                  let b = Bundle.main.url(forResource: "glbattlimit-ssh", withExtension: nil) else {
+                throw GLError("The app is missing its bundled router scripts. Download the app again.")
+            }
+            let payload = try setupPayload(glbattlimit: String(contentsOf: a, encoding: .utf8),
+                                           wrapper: String(contentsOf: b, encoding: .utf8),
+                                           pubkey: String(contentsOf: pubURL, encoding: .utf8))
+            setupMessage = "Installing on the router..."
+            let r = await runSSH(["-F", "/dev/null", "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password,keyboard-interactive",
+                                  "-o", "NumberOfPasswordPrompts=1", "-o", "LogLevel=ERROR", "-o", "StrictHostKeyChecking=accept-new",
+                                  "-o", "UserKnownHostsFile=\"\(knownHostsURL.path)\"", "-o", "ConnectTimeout=5",
+                                  "-o", "ControlMaster=no", "-o", "ControlPath=none", "root@\(h)", "sh", "-s"],
+                                 input: Data(payload.utf8),
+                                 // ssh runs this app as its askpass helper (see the top of this file); the password never enters env or args.
+                                 env: ["SSH_ASKPASS": Bundle.main.executablePath ?? "", "SSH_ASKPASS_REQUIRE": "force", "MUDI_ASKPASS": "1"],
+                                 timeout: 60)
+            guard r.status == 0, r.out.split(whereSeparator: \.isNewline).contains("MUDI7_SETUP_OK") else {
+                // ssh's own "Permission denied (methods)." only: a remote "mv: ...: Permission denied" is not a wrong password.
+                if r.err.contains("Permission denied (") { throw GLError("Wrong password.") }
+                if r.err.contains("HOST IDENTIFICATION HAS CHANGED") || r.err.contains("Host key verification failed") {
+                    hostKeyChanged = true
+                    throw GLError("The router's identity changed. If you reset or replaced the router, click Trust new router. Otherwise you may be on a fake network: don't continue.")
+                }
+                let lines = (r.err.isEmpty ? r.out : r.err).split(whereSeparator: \.isNewline)
+                throw GLError(lines.last.map(String.init) ?? "Setup did not finish (ssh exit \(r.status)).")
+            }
+            installed = true
+            setupMessage = "Checking the new key..."
+            let t = await ssh(h, ["status"])
+            guard t.ok, parseStatus(t.out).limit != nil else { throw GLError(t.ok ? "The router did not answer the charge-limit check." : t.out) }
+            // The forced command must really be in force; otherwise the key on the router is a full root key.
+            let u = await ssh(h, ["true"])
+            if u.ok {
+                try? fm.removeItem(at: keyURL)   // the line left on the router is useless without the private key
+                try? fm.removeItem(at: pubURL)
+                throw GLError("The router did not enforce the key restriction; the key was removed from this Mac.")
+            }
+            if !u.out.contains("command not allowed") { generated = false; throw GLError(u.out) }   // connection problem: the key is fine, keep it
+            UserDefaults.standard.set(h, forKey: "routerHost")
+            host = h
+            gl = GL(host: h)   // a new actor clears the login backoff left by failed pre-setup polls
+            Task { await refreshAPI() }
+            needsSetup = false
+            status = parseStatus(t.out)
+            error = nil
+        } catch {
+            if savedNew && !installed {
+                if let previous { try? savePassword(previous) } else { SecItemDelete(passwordID as CFDictionary) }
+            }
+            if generated { try? fm.removeItem(at: keyURL); try? fm.removeItem(at: pubURL) }   // no half-installed key
+            setupError = error.localizedDescription
         }
     }
 }
@@ -414,6 +631,8 @@ struct MenuView: View {
     @AppStorage("barBattery") private var barBattery = BatteryMode.low
     @AppStorage("barPercent") private var barPercent = false
     @State private var showSettings = false
+    @State private var hostDraft = ""
+    @State private var password = ""
     static let coffee = Color(red: 196 / 255, green: 152 / 255, blue: 104 / 255)
 
     private func row(_ label: String, _ value: String?, color: Color = .primary) -> some View {
@@ -542,16 +761,67 @@ struct MenuView: View {
             // Segmented, not a popup menu: closing a menu re-keys the popover and would fire the open-refresh SSH call.
             .pickerStyle(.segmented).font(.system(size: 12))
             toggle("Battery percentage", $barPercent)
+            Divider().opacity(0.4)
+            Button { showSettings = false; router.beginSetup() } label: {
+                Label("Router setup…", systemImage: "wrench.and.screwdriver").font(.system(size: 12))
+                    .padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
+            }
+            .buttonStyle(MenuBarButtonStyle(tint: .white))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12).panelStyle().padding(.horizontal, 12)
+    }
+
+    private var setupPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Router setup").font(.system(size: 13, weight: .semibold))
+            Text("Enter your router admin password. The app installs the charge limit on the router and a key that can only change the charge limit.")
+                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Router address").font(.system(size: 11)).foregroundColor(.secondary)
+            TextField("192.168.8.1", text: $hostDraft).textFieldStyle(.roundedBorder).font(.system(size: 12))
+            Text("Admin password").font(.system(size: 11)).foregroundColor(.secondary)
+            SecureField("Password", text: $password).textFieldStyle(.roundedBorder).font(.system(size: 12))
+            if let m = router.setupMessage { Text(m).font(.system(size: 11)).foregroundColor(.secondary) }
+            if let e = router.setupError {
+                Text(e).font(.system(size: 11)).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 4) {
+                if FileManager.default.fileExists(atPath: keyURL.path) {
+                    Button { router.needsSetup = false } label: {
+                        Text("Cancel").font(.system(size: 12)).padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
+                    }
+                    .buttonStyle(MenuBarButtonStyle(tint: .secondary))
+                    .disabled(router.busy)
+                }
+                if router.hostKeyChanged {
+                    Button { router.trustNewRouter() } label: {
+                        Text("Trust new router").font(.system(size: 12)).padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
+                    }
+                    .buttonStyle(MenuBarButtonStyle(tint: .orange))
+                    .disabled(router.busy)
+                }
+                Button {
+                    Task {
+                        await router.setup(host: hostDraft, password: password)
+                        if !router.needsSetup { password = "" }
+                    }
+                } label: {
+                    Text("Set up").font(.system(size: 12, weight: .semibold)).padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
+                }
+                .buttonStyle(MenuBarButtonStyle(tint: .white))
+                .disabled(router.busy)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).panelStyle().padding(.horizontal, 12)
+        .onAppear { hostDraft = router.host }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             VStack(spacing: 8) {
-                if showSettings { settingsPanel } else {
+                if router.needsSetup { setupPanel } else if showSettings { settingsPanel } else {
                     if let e = router.error {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "exclamationmark.circle.fill").font(.system(size: 12)).foregroundColor(.orange)
@@ -570,6 +840,7 @@ struct MenuView: View {
                         .padding(.horizontal, 8).padding(.vertical, 4).frame(minHeight: 28)
                 }
                 .buttonStyle(MenuBarButtonStyle())
+                .disabled(router.needsSetup)
                 .help(showSettings ? "Back" : "Settings")
                 Button {
                     if let url = URL(string: "https://ko-fi.com/artywal") {
@@ -683,5 +954,12 @@ struct MudiApp: App {
     }
 }
 
+// ssh runs this binary as its SSH_ASKPASS helper during setup: hand it the stored password and exit before any UI starts.
+if ProcessInfo.processInfo.environment["MUDI_ASKPASS"] == "1" {
+    guard askpassAllowed(), let pw = try? routerPassword() else { exit(1) }
+    print(pw)
+    exit(0)
+}
 if CommandLine.arguments.contains("--selftest") { exit(selfTest()) }
+signal(SIGPIPE, SIG_IGN)   // a setup write to an ssh that already exited must fail with EPIPE, not kill the app
 MudiApp.main()
