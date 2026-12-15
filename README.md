@@ -9,6 +9,8 @@ It also shows the network type, signal bars and battery level in the menu bar.
 
 No Terminal, no Xcode, no command-line tools needed.
 
+<p align="center"><img src="docs/screenshot.jpg" width="520" alt="M7 Manager popover: battery 71 %, held at a 70 % charge limit, 5G signal, battery and CPU temperatures, charge limit buttons and data usage"></p>
+
 > No Mac? The charge limit also works without the app. See
 > [router/README.md](router/README.md) for the script, the command line and
 > SSH install.
