@@ -64,7 +64,7 @@ The cogwheel opens the settings window, with six tabs:
   appears. By default: badge, signal bars and the warning, plus a battery glyph
   below 35 %.
 - **Speed Test**: run a speed test from the Mac.
-- **Router**: the router address and **Run setup again...**.
+- **Router**: the router address, **Run setup again...** and the opt-in **Drain to the limit when plugged in** switch.
 - **About**: version and links.
 
 ## Data usage, speed and speed test
@@ -93,6 +93,11 @@ actual limiting is done by a small script on the router, `glbattlimit`; the
 app installs it and talks to it over SSH. See [router/README.md](router/README.md)
 for how the script works.
 
+Draining is opt-in (Settings -> Router). Above the limit, the script cuts the
+charger input so the router runs on its battery down to the limit, then holds
+it there as usual. The script reconnects the input when it stops, at boot and
+from a once-a-minute check, so a crash can't leave the router unpowered.
+
 ### What setup does
 
 Over one password SSH session, **Set up** copies the bundled `glbattlimit` to
@@ -103,7 +108,7 @@ Over one password SSH session, **Set up** copies the bundled `glbattlimit` to
 command="/usr/bin/glbattlimit-ssh",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty
 ```
 
-That key can only run `status`, `off`, `full` and `on 50-100 gui`. It gives no
+That key can only run `status`, `off`, `full`, `drain on|off` and `on 50-100 gui`. It gives no
 shell and no tunnels. The key lives in
 `~/Library/Application Support/M7Manager/`. If a limit is armed when the
 script is updated, setup restarts it with the new script.

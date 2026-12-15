@@ -21,6 +21,7 @@ struct Status: Equatable {
     var gui: Int?
     var currentMA: Int?
     var online: Bool?
+    var drain: String?      // raw text after "Drain :"; nil on a router script from before the drain switch
     /// One-off full charge in progress: the router appends "full charge" to the Limit line.
     var fullCharge: Bool { limit?.contains("full charge") ?? false }
     /// Armed limit on the GUI scale: "active (71 % gauge / ~80 % GUI, PID 1)" -> 80.
@@ -33,6 +34,10 @@ struct Status: Equatable {
     var limitOff: Bool { limit == "off" }
     /// "armed (71 % gauge) but watcher not running": a limit is saved but nothing enforces it.
     var armedNotRunning: Bool { limit?.hasPrefix("armed") ?? false }
+    /// The drain switch; nil when the router script predates it.
+    var drainOn: Bool? { drain.map { $0.hasPrefix("on") } }
+    /// Above the limit the charger input is cut and the router runs on its battery.
+    var draining: Bool { drain?.contains("draining") ?? false }
 }
 
 /// Swift's Int(Double) traps on NaN, infinity and huge values, which router JSON strings like "nan" or "1e300" can produce.
@@ -59,7 +64,8 @@ func parseStatus(_ out: String) -> Status {
         gauge: cap.count >= 2 ? cap[0] : nil,
         gui: cap.count >= 2 ? cap[1] : nil,
         currentMA: f["Current"]?.split(separator: " ").first.flatMap { Int($0) },
-        online: f["Charger"].flatMap { $0.hasPrefix("online=") ? $0.dropFirst(7).first.map { $0 == "1" } : nil }
+        online: f["Charger"].flatMap { $0.hasPrefix("online=") ? $0.dropFirst(7).first.map { $0 == "1" } : nil },
+        drain: f["Drain"]
     )
 }
 
@@ -433,12 +439,9 @@ func liveSpeed(prev: [Client], cur: [Client], dt: TimeInterval) -> (down: Double
 func topClients(_ c: [Client]) -> [Client] { Array(c.sorted { $0.rx + $0.tx > $1.rx + $1.tx }.prefix(3)) }
 
 func formatBits(_ bps: Double) -> String {
-    if bps < 1e6 { return String(format: "%.0f kbps", bps / 1e3) }
-    let m = bps / 1e6
-    return String(format: m < 100 ? "%.1f Mbps" : "%.0f Mbps", m)
+    String(format: "%.1f Mbps", bps / 1e6)
 }
 
-func speedText(down: Double, up: Double) -> String { "↓ \(formatBits(down))  ↑ \(formatBits(up))" }
 
 struct SpeedResult: Equatable {
     var down: Double?   // bits/s
@@ -494,6 +497,13 @@ func selfTest() -> Int32 {
     check(o.currentMA == -350 && o.online == false, "off current/charger")
 
     check([70, 75, 80, 85].allSatisfy { guiRoundTrip($0) == $0 } && guiRoundTrip(90) == 91, "preset round trip (90 -> 91)")
+    let dOff = parseStatus(active.replacingOccurrences(of: "Buck", with: "Drain     : off\nBuck"))
+    let dOn = parseStatus(active.replacingOccurrences(of: "Buck", with: "Drain     : on\nBuck"))
+    let dDrain = parseStatus(active.replacingOccurrences(of: "Buck", with: "Drain     : on - draining (charger input cut)\nBuck"))
+    check(dOff.drainOn == false && !dOff.draining, "drain off")
+    check(dOn.drainOn == true && !dOn.draining, "drain on, not draining")
+    check(dDrain.drainOn == true && dDrain.draining && dDrain.limitGUI == 80, "drain on, draining")
+    check(a.drainOn == nil && !a.draining, "drain line missing -> unknown")
     check(parseStatus("ERROR: /sys/x missing - wrong model or firmware.") == Status(), "garbage -> all nil")
     check(sha256crypt("Hello world!", "saltstringsaltstring", rounds: 10000)
           == "$5$saltstringsaltst$3xv.VbSHBb41AL9AvLeujZkZRBAwqFMz2.opqey6IcA", "sha256crypt test vector")
@@ -578,9 +588,9 @@ func selfTest() -> Int32 {
     check(cl.count == 2 && cl[0].rx == 9163661155 && cl[0].tx == 334888881, "clients: totals parsed, no-mac skipped")
     let top = topClients([c("1", "w", 1, 1), c("2", "x", 50, 50), c("3", "", 30, 30), c("4", "y", 10, 10), c("5", "z", 20, 20)])
     check(top.map(\.mac) == ["2", "3", "5"] && top[1].name.isEmpty, "top devices: 3 largest")
-    check(speedText(down: 24.1e6, up: 3.2e6) == "↓ 24.1 Mbps  ↑ 3.2 Mbps" && formatBits(245e6) == "245 Mbps" && formatBits(850e3) == "850 kbps", "Mbps/kbps formatting")
-    check(parseSpeedTest(#"{"dl_throughput":245000000,"ul_throughput":38000000,"responsiveness":820}"#)?.text == "↓ 245 Mbps  ↑ 38.0 Mbps  · 820 RPM", "networkQuality parse")
-    check(parseSpeedTest(#"{"dl_throughput":245000000}"#)?.text == "↓ 245 Mbps" && parseSpeedTest(#"{"responsiveness":820}"#)?.text == "820 RPM", "networkQuality missing fields")
+    check(formatBits(24.1e6) == "24.1 Mbps" && formatBits(245e6) == "245.0 Mbps" && formatBits(870e3) == "0.9 Mbps" && formatBits(0) == "0.0 Mbps", "Mbps formatting")
+    check(parseSpeedTest(#"{"dl_throughput":245000000,"ul_throughput":38000000,"responsiveness":820}"#)?.text == "↓ 245.0 Mbps  ↑ 38.0 Mbps  · 820 RPM", "networkQuality parse")
+    check(parseSpeedTest(#"{"dl_throughput":245000000}"#)?.text == "↓ 245.0 Mbps" && parseSpeedTest(#"{"responsiveness":820}"#)?.text == "820 RPM", "networkQuality missing fields")
     check(parseSpeedTest("garbage") == nil && parseSpeedTest("{}") == nil, "networkQuality garbage -> nil")
     let armed = parseStatus("Limit     : armed (71 % gauge) but watcher not running - run 'glbattlimit on 71'")
     check(armed.armedNotRunning && armed.limitGUI == nil && !armed.limitOff && o.limitOff && !o.armedNotRunning && !a.limitOff && !a.armedNotRunning
@@ -673,7 +683,13 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     var panelVisible = false {
         didSet {
             guard panelVisible != oldValue else { return }
-            if panelVisible { Task { await refreshAPI() } } else { lastClients = nil; speed = nil }
+            guard panelVisible else { lastClients = nil; speed = nil; return }
+            Task {
+                await refreshAPI()
+                // Live speed needs two get_list samples; take the second after 2 s instead of waiting for the 5 s poll.
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if panelVisible && speed == nil { await refreshAPI() }
+            }
         }
     }
     /// Charging right now, from the live API: charger connected and, unless a full charge runs, still below the armed limit.
@@ -765,14 +781,17 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         defer { busy = false }
         // The router-side forced command allows exactly these words and appends `status`, so one SSH session does both.
         let r = await ssh(host, [cmd.joined(separator: " ")])
+        // An old wrapper on the router rejects `drain`; the fix is to run setup again.
+        let outdated = cmd[0] == "drain" && r.out.contains("command not allowed")
+        let outdatedMsg = "The router script is out of date. Run setup again in Settings → Router."
         guard r.ok else {
-            error = r.out
+            error = outdated ? outdatedMsg : r.out
             if cmd[0] == "status" { status = nil }
             return
         }
         let s = parseStatus(r.out)
         if s.limit == nil {
-            error = r.out.split(whereSeparator: \.isNewline).first.map(String.init) ?? "empty reply"
+            error = outdated ? outdatedMsg : r.out.split(whereSeparator: \.isNewline).first.map(String.init) ?? "empty reply"
         } else {
             status = s
             error = nil
@@ -1301,6 +1320,18 @@ private struct RouterSettings: View {
                     }
                     .buttonStyle(MenuBarButtonStyle(tint: .white))
                 }
+                SettingsSection(title: "Battery", footer: "Off by default. Needs the router script from this version: run setup again if the switch has no effect.") {
+                    SettingsToggle(
+                        title: "Drain to the limit when plugged in",
+                        isOn: Binding(
+                            get: { router.status?.drainOn ?? false },
+                            set: { on in Task { await router.run(["drain", on ? "on" : "off"]) } }),
+                        note: "Above the limit, the router runs on its battery until it's down to the limit, instead of holding the higher charge.")
+                        .disabled(router.busy || router.status == nil)
+                    if let e = router.error {
+                        Text(e).font(.system(size: 10)).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
     }
@@ -1486,6 +1517,8 @@ struct MenuView: View {
         let g = router.signal
         let state: String? = s.flatMap { s in
             guard let online = s.online else { return nil }
+            // Draining cuts the charger input, so the router reports online=0 while the cable is still in.
+            if s.draining { return s.limitGUI.map { "Draining to \($0) %" } ?? "Draining" }
             if !online { return "On battery" }
             if s.fullCharge { return "Charging to 100 %" }
             if let c = s.currentMA, c > 0 { return "Charging" }
@@ -1597,30 +1630,49 @@ struct MenuView: View {
         .disabled(router.busy)
     }
 
+    // Data usage and live speed side by side, each half wide (data takes the full width alone).
     private var dataPanel: some View {
-        VStack(spacing: 0) {
-            if let e = router.dataError {
-                row("Data", e)
-            } else {
-                ForEach(router.data, id: \.slot) { l in
-                    Label(dataText(l, sim: router.data.count > 1), systemImage: "arrow.up.arrow.down.circle").font(.system(size: 12))
-                        .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                        .help("Data used")
-                        .padding(.horizontal, 12).padding(.vertical, 4)
+        VStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(spacing: 0) {
+                    if let e = router.dataError {
+                        row("Data", e)
+                    } else {
+                        ForEach(router.data, id: \.slot) { l in
+                            Label(dataText(l, sim: router.data.count > 1), systemImage: "arrow.up.arrow.down.circle").font(.system(size: 12))
+                                .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                                .help("Data used")
+                                .padding(.horizontal, 12).padding(.vertical, 4)
+                        }
+                    }
+                }
+                .padding(.vertical, 6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).panelStyle()
+                if showSpeed {
+                    HStack(spacing: 8) {
+                        if let sp = router.speed {
+                            Text("↓ \(formatBits(sp.down * 8))")
+                            Text("↑ \(formatBits(sp.up * 8))")
+                        } else {
+                            Text("—")
+                        }
+                    }
+                    .font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.8)
+                    .help("Live speed: download and upload")
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).panelStyle()
                 }
             }
-            if showSpeed {
-                Divider().padding(.horizontal, 12).opacity(0.4)
-                row("Speed", router.speed.map { speedText(down: $0.down * 8, up: $0.up * 8) } ?? "—")
-            }
+            .fixedSize(horizontal: false, vertical: true)
             if showTop && !router.top.isEmpty {
-                Divider().padding(.horizontal, 12).opacity(0.4)
-                Text("Top devices").font(.system(size: 11)).foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.top, 4)
-                ForEach(router.top, id: \.mac) { c in row(c.name.isEmpty ? c.mac : c.name, formatBytes(c.rx + c.tx)) }
+                VStack(spacing: 0) {
+                    Text("Top devices").font(.system(size: 11)).foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.top, 4)
+                    ForEach(router.top, id: \.mac) { c in row(c.name.isEmpty ? c.mac : c.name, formatBytes(c.rx + c.tx)) }
+                }
+                .padding(.vertical, 6).panelStyle()
             }
         }
-        .padding(.vertical, 6).panelStyle().padding(.horizontal, 12)
+        .padding(.horizontal, 12)
     }
 
     private var settingsButton: some View {

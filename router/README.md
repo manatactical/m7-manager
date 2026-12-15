@@ -59,6 +59,8 @@ glbattlimit on 80 gui
 
 - `glbattlimit off`: charge normally again.
 - `glbattlimit full`: charge to 100 % once, then the limit comes back.
+- `glbattlimit drain on|off`: above the limit, run from the battery down to it
+  (see [Drain mode](#drain-mode-opt-in)).
 - `glbattlimit status`: show the current state.
 
 The limit stays on through reboots and unplugging. After a firmware update,
@@ -124,6 +126,7 @@ flashing. Nothing else needs to be restored.
 | `glbattlimit on [PERCENT] gui` | enable limit on the **GUI** scale, converted automatically |
 | `glbattlimit off` | release the limit, resume normal charging |
 | `glbattlimit full` | lift the limit once, until the battery is truly full (gauge 100 % and charger done), then re-arm it automatically; a reboot, `on` or `off` cancels it |
+| `glbattlimit drain on\|off` | opt-in [drain mode](#drain-mode-opt-in): above the limit, run from the battery down to it instead of just holding the charge |
 | `glbattlimit status` | current state in both scales, plus voltage, current and charger state |
 
 ```
@@ -134,6 +137,8 @@ Voltage   : 4145 mV
 Current   : 0 mA  (+charging -discharging 0=blocked)
 Charger   : online=1
 Pump      : charge_en=0  (0=off 1=bypass 2=2:1)
+Drain     : off
+Input     : hiz_mode=0 vbus=5250 mV
 Buck vreg : 3900000 uV  (factory 4400000)
 ```
 
@@ -147,6 +152,44 @@ once the plug-in has settled — no need to run `on` again. The armed limit is s
 `/etc/glbattlimit.conf` and `/etc/init.d/glbattlimit` resumes it after a
 reboot. `on` also works with no charger connected: the limit applies at the
 next plug-in. After `off`, nothing runs in the background.
+
+## Drain mode (opt-in)
+
+By default, a battery that is already above the limit when you plug in simply
+holds its charge there. With `glbattlimit drain on` the router instead runs from
+its battery, with the charger input cut, until it is down to the limit, then
+reconnects the input and holds as usual. It is off by default and independent of
+the limit: `drain off` turns it off again.
+
+The input is cut through the buck charger's `hiz_mode` (`status` shows it on the
+`Input` line: 1 = cut, 0 = connected). While it is cut the charger reports
+`online=0` even though the cable is in; the script treats the cable as present
+as long as `vbus_adc` stays above 4000 mV. Draining never runs during `full`, and
+pauses outside 0..42 C.
+
+A cut input that is never restored would run the router flat, so it is
+reconnected on every way out: when the limit is reached, on unplug, when the
+watcher stops (`off`, `on`, TERM), and at boot. On top of that, `drain on`
+installs a cron line that runs `glbattlimit _failsafe` every minute and
+reconnects the input if the watcher is gone, drain or the limit is off, or the
+battery is at 20 % or below, or the cell is under 3600 mV. `drain off` removes it
+once the input is back. Only a cut made by the script itself is ever undone
+(it keeps a marker in `/etc/glbattlimit.hiz`, written once per cut, so this also
+holds after a reboot); a cut by the stock firmware, e.g. when the battery is
+full, is left alone.
+
+It drains once per plug-in: after the input has been reconnected at the limit
+(or because of temperature) it is not cut again until the charger has been
+unplugged and replugged. If the cut does not take effect it is not retried
+either. `drain on` refuses to enable unless `hiz_mode` and `vbus_adc` are
+readable.
+
+**Do not use drain mode on a power bank.** With the input cut the router draws
+about 0 mA from it, and many power banks switch off then.
+
+It is opt-in because it deliberately runs the router on its battery while a
+charger is connected, and a power cut during that time finds a lower battery
+than without it.
 
 ## The two percentage scales
 
@@ -246,11 +289,12 @@ restore the factory state.
 ## Uninstall
 
 ```sh
-glbattlimit off && rm -f /usr/bin/glbattlimit /tmp/glbattlimit.pid /tmp/glbattlimit.limit; echo "glbattlimit removed"
+glbattlimit drain off; glbattlimit off && rm -f /usr/bin/glbattlimit /tmp/glbattlimit.pid /tmp/glbattlimit.limit; echo "glbattlimit removed"
 ```
 
-`off` stops the watcher, restores the factory CV value and removes
-`/etc/glbattlimit.conf` and the init script before the file is removed. No UCI
+`drain off` removes the drain flag and its cron line, `off` stops the watcher,
+restores the factory CV value and removes `/etc/glbattlimit.conf` and the init
+script before the file is removed. No UCI
 section is ever created. If the file is deleted while a limit is still active,
 also run `pkill -f 'glbattlimit _watch'; rm -f /etc/glbattlimit.conf;
 /etc/init.d/glbattlimit disable; rm -f /etc/init.d/glbattlimit`, then unplug

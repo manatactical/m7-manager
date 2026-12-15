@@ -5,6 +5,7 @@
 #   glbattlimit on [PERCENT]   enable limit (default 80)
 #   glbattlimit off            disable limit, normal charging
 #   glbattlimit full           lift the limit until truly 100 % full, then re-arm
+#   glbattlimit drain on|off   opt-in: run from the battery down to the limit
 #   glbattlimit status         show current state
 #
 # The limit stays armed until `off`: unplugging the charger leaves the
@@ -18,6 +19,12 @@
 #      quec_battery then re-enables the SGM41542S buck charger.
 #   2. SGM41542S buck -> vreg set below the current cell voltage
 #      so the buck does not charge either. Result: 0 mA charge current.
+#
+# Drain mode (opt-in) additionally cuts the charger input via hiz_mode while
+# the battery is above the limit and plugged in, and reconnects it at the limit.
+# Only a cut we made ourselves (marker files) is ever reconnected; a cut by GL's
+# own firmware is never touched. Safety nets for a cut that is never undone: the
+# watcher's TERM trap, a per-minute cron _failsafe and the boot-time resume.
 #
 # Both writes are restrictive only (vreg << bat_ovp_uv = 4.4 V).
 # Overcharging is impossible; on any failure the device just charges normally.
@@ -58,6 +65,14 @@ FULLF=$R/tmp/glbattlimit.full         # present during a one-off full charge (/t
 GATEF=$R/tmp/glbattlimit.gated        # present while our gate is applied
 CONF=$R/etc/glbattlimit.conf          # armed limit (gauge %), survives reboot
 INITF=$R/etc/init.d/glbattlimit       # resumes the armed limit at boot
+DRAINF=$R/etc/glbattlimit.drain       # present = drain mode enabled, survives reboot
+HIZF=$R/tmp/glbattlimit.hiz           # present while WE cut the charger input (value = the write that cut)
+HIZP=$R/etc/glbattlimit.hiz           # same, in flash: ownership of a cut survives a reboot (one write per cut)
+FRESHF=$R/tmp/glbattlimit.fresh       # stop_watcher/TERM reconnected: the next watcher starts as a fresh plug-in
+CRONF=$R/etc/crontabs/root
+CRONL='* * * * * /usr/bin/glbattlimit _failsafe'
+HIZ_VBUS_MIN=4000         # mV on vbus_adc: below this the cable is really gone
+VBAT_MIN=3600             # mV: the failsafe reconnects below this, whatever the gauge says
 
 # --- gauge <-> GUI conversion (PROVISIONAL) -------------------------------
 # The GL.iNet GUI/touchscreen does not show the fuel gauge value. Measured
@@ -209,6 +224,9 @@ stop_watcher() {
     # sleep; never let that overlap a replacement, the caller resets the gate.
     [ -z "$live" ] || kill -KILL $live 2>/dev/null || true
     rm -f "$PIDF" "$LIMF" "$FULLF"
+    hx=""
+    hiz_exit "watcher stopped"   # also covers a watcher that was KILLed mid-drain
+    [ -z "$hx" ] || : > "$FRESHF"   # the reconnect is a plug event: the next watcher must settle
 }
 
 clear_own_state() {
@@ -256,6 +274,156 @@ uptime_s() { cut -d. -f1 /proc/uptime; }
 # a BusyBox built without fractional sleep falls back to whole seconds.
 nap() { sleep 0.1 2>/dev/null || sleep 1; }
 
+# --- drain mode: charger input cut via the buck's hiz_mode ------------------
+# Reading hiz_mode is the truth: 1 = input cut (router on battery), 0 = connected.
+hiz_state() { cat "$BUCK/hiz_mode" 2>/dev/null; }
+
+# Make hiz_mode READ BACK $1 by writing the values in $2, in order. The driver's
+# write is inverted on firmware 4.8.5 (echo 0 cuts), a fixed firmware may not be,
+# so a cut tries "0 1"; trust only the read-back. Writes only while the state
+# reads exactly 0 or 1: with an unreadable state a late write could leave the
+# input cut where nothing sees it. hw = the value that worked, lw = the last value written.
+set_hiz() {
+    hw=""; lw=""
+    [ "$(hiz_state)" = "$1" ] && return 0
+    for w in $2; do
+        case "$(hiz_state)" in 0|1) ;; *) return 1 ;; esac
+        echo "$w" > "$BUCK/hiz_mode" 2>/dev/null
+        lw=$w
+        t=$(( $(uptime_s) + 3 ))   # whole-second uptime: 2-3 s for a slow read-back
+        while [ "$(hiz_state)" != "$1" ] && [ "$(uptime_s)" -lt "$t" ]; do nap; done
+        [ "$(hiz_state)" = "$1" ] && { hw=$w; return 0; }
+    done
+    return 1
+}
+
+# Reconnect. HIZF holds the value that cut: write only its opposite (twice, a
+# late read-back must never lead to the cutting value). Without it (cut left over
+# from before a reboot) the two-way guess, safe because the state reads 1 here.
+hiz_reconnect() {
+    case "$(cat "$HIZF" 2>/dev/null)" in
+      0) set_hiz 0 "1 1" ;;
+      1) set_hiz 0 "0 0" ;;
+      *) set_hiz 0 "1 0" ;;
+    esac
+}
+
+# Gauge capacity as a plain number, empty when unreadable.
+cap_num() {
+    c=$(cat "$BAT/capacity" 2>/dev/null)
+    case "$c" in ''|*[!0-9]*) c="" ;; esac
+}
+
+# While cut, and for ~5 s after a reconnect, online reads 0 although the cable
+# is in; vbus_adc tells, but only while our own cut is in: while the router powers
+# a phone the buck itself puts ~5 V on VBUS. Without a cut keep the original online-only test.
+plugged() {
+    [ "$(online)" = "1" ] && return 0
+    [ -e "$HIZF" ] || [ -e "$HIZP" ] || return 1
+    # otg_pin = 1 should mean the buck boosts for an attached device. UNVERIFIED while a phone is attached.
+    [ "$(cat "$BUCK/otg_pin" 2>/dev/null)" = "1" ] && return 1
+    v=$(cat "$BUCK/vbus_adc" 2>/dev/null)
+    case "$v" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$v" -ge "$HIZ_VBUS_MIN" ]
+}
+
+# Ownership of a cut: HIZF (tmp) or, after a reboot, HIZP (flash), which restores HIZF.
+hiz_owned() {
+    [ -e "$HIZF" ] && return 0
+    [ -e "$HIZP" ] || return 1
+    cat "$HIZP" > "$HIZF" 2>/dev/null
+    return 0
+}
+hiz_forget() { rm -f "$HIZF" "$HIZP"; }
+
+# $1 = capacity, $2 = limit. Logs only on the actual change (and once per failure run).
+# Never cuts without a numeric vbus_adc (plugged() and the unplug check rely on it).
+hiz_enter() {
+    [ "$(hiz_state)" = "1" ] && return 0
+    case "$(cat "$BUCK/vbus_adc" 2>/dev/null)" in
+      ''|*[!0-9]*) [ -z "$dfail" ] && log "vbus_adc unreadable - drain skipped"; dfail=1; return 0 ;;
+    esac
+    : > "$HIZF"   # own the cut before it can land, so a TERM/KILL in the middle still finds it
+    if set_hiz 1 "0 1"; then
+        echo "$hw" > "$HIZF"   # remember which write cut, see hiz_reconnect
+        echo "$hw" > "$HIZP"
+        dfail=""
+        log "draining from $1 % to the limit $2 %"
+    else
+        # The read-back never showed the cut. On a driver whose read-back is stale
+        # the last write may still have cut: undo it with the opposite value, blind.
+        # Unreadable state: write nothing (HIZF stays, the safety nets retry).
+        case "$(hiz_state)" in
+          1) hiz_reconnect && hiz_forget ;;
+          0) [ -z "$lw" ] || { w=$(( 1 - lw )); echo "$w" > "$BUCK/hiz_mode" 2>/dev/null; }
+             hiz_forget ;;
+          *) [ -n "$lw" ] || hiz_forget ;;   # nothing was written: no cut to own
+        esac
+        [ -z "$dfail" ] && log "could not cut charger input - drain skipped"
+        dfail=1
+        drained=1   # unsupported for this plug-in: no retry loop of blind writes
+    fi
+}
+
+# Reconnect a cut we own (HIZF, or HIZP after a reboot). A cut nobody of ours made
+# (GL's own full-battery HiZ) is never touched. $1 = reason, logged only when it acted.
+hiz_exit() {
+    hiz_owned || return 0
+    s=$(hiz_state)
+    if hiz_reconnect; then
+        hiz_forget
+        [ "$s" = "1" ] || return 0   # stale marker: nothing was cut
+        hx=1
+        log "charger input reconnected ($1)"
+    else
+        log "could not reconnect charger input ($1)"
+        return 1
+    fi
+}
+
+# Runs from cron every minute and at boot, independent of the watcher: a cut
+# input nobody is going to restore would drain the router until it dies.
+failsafe() {
+    hiz_owned || return 0   # not ours (or never opted in): hands off
+    [ "$(hiz_state)" = "1" ] || { [ "$(hiz_state)" = "0" ] && hiz_forget; return 0; }
+    cap_num
+    p=$(cat "$PIDF" 2>/dev/null)
+    alive=""
+    for q in $(watcher_pids); do [ "$q" = "$p" ] && alive=1; done   # a recycled PID is no watcher
+    vlow=""
+    case "$(cat "$BAT/voltage_now" 2>/dev/null)" in ''|*[!0-9]*) ;; *) [ "$(vnow_mv)" -lt "$VBAT_MIN" ] && vlow=1 ;; esac
+    why=""
+    if [ -z "$alive" ]; then why="no watcher"
+    elif [ ! -e "$DRAINF" ]; then why="drain mode off"
+    elif ! armed_limit >/dev/null; then why="no armed limit"
+    elif [ -z "$c" ]; then why="capacity unreadable"
+    elif [ "$c" -le 20 ]; then why="battery at ${c}%"
+    elif [ -n "$vlow" ]; then why="battery below ${VBAT_MIN} mV"
+    fi
+    [ -n "$why" ] || return 0
+    if hiz_reconnect; then
+        hiz_forget
+        log "failsafe: reconnected charger input ($why)"
+    else
+        log "failsafe: could not reconnect charger input ($why)"
+    fi
+}
+
+cron_install() {
+    grep -qxF "$CRONL" "$CRONF" 2>/dev/null && return 0
+    mkdir -p "${CRONF%/*}"
+    [ -s "$CRONF" ] && [ -n "$(tail -c1 "$CRONF")" ] && echo >> "$CRONF"   # last line lacks its newline
+    echo "$CRONL" >> "$CRONF"
+    [ -n "$R" ] || { /etc/init.d/cron enable; /etc/init.d/cron restart; } >/dev/null 2>&1
+}
+
+cron_remove() {
+    grep -qxF "$CRONL" "$CRONF" 2>/dev/null || return 0
+    grep -vxF "$CRONL" "$CRONF" > "$CRONF.new"
+    mv "$CRONF.new" "$CRONF"
+    [ -n "$R" ] || /etc/init.d/cron restart >/dev/null 2>&1
+}
+
 # $2 = "settle": treat the charger as freshly plugged (boot / replug), so the
 # watcher waits before touching anything. Without it (manual `on`), the limit
 # applies immediately, as in the original.
@@ -274,9 +442,18 @@ start_watcher() {
 # Charger online, loop has seen it, and both settle windows are over: the only
 # state in which the watcher (or its TERM trap) may write to the chargers.
 settled() {
-    [ "$(online)" = "1" ] && [ "$was" = "1" ] || return 1
+    plugged && [ "$was" = "1" ] || return 1
     up=$(uptime_s)
     [ "$up" -ge "$BOOT_SETTLE" ] && [ $(( up - since )) -ge "$PLUG_SETTLE" ]
+}
+
+# hiz_exit inside the watcher: a real reconnect makes the online 0->1 event that
+# has quec_battery rewrite the charger registers, so restart the settle window.
+wexit() {
+    hx=""
+    hiz_exit "$1"
+    # no second cut within this plug-in, whatever the branch that reconnected
+    [ -z "$hx" ] || { since=$(uptime_s); drained=1; }
 }
 
 watch_loop() {
@@ -285,16 +462,30 @@ watch_loop() {
     [ -z "$lim" ] && lim=$DEF_LIMIT
     # On battery or inside a settle window leave a gate in place (as the loop
     # does); the next watcher or `off` releases it.
-    trap 'if settled; then if held && ! gate_off; then log "stopped, battery temperature out of range: charger left paused"; else log "stopped, limit released"; fi; else log "stopped, gate left for the next watcher or off"; fi; clear_own_state; exit 0' INT TERM
+    # settled is checked before the reconnect: right after it, online reads 0 for a moment.
+    trap 'st=""; settled && st=1; hx=""; hiz_exit "watcher stopped"; [ -z "$hx" ] || : > "$FRESHF"; if [ -n "$st" ]; then if held && ! gate_off; then log "stopped, battery temperature out of range: charger left paused"; else log "stopped, limit released"; fi; else log "stopped, gate left for the next watcher or off"; fi; clear_own_state; exit 0' INT TERM
     log "armed, limit ${lim}%"
     was=""
     since=0                       # uptime when the charger was plugged in
     [ "$1" = "settle" ] && since=$(uptime_s)
+    drained=""                    # set once the watcher reconnected for limit/temperature: no second cut until an unplug
     waiting=""
     hot=""                        # set while release_gate is refused by the temperature check
+    dfail=""                      # set while the drain cut keeps failing (log once)
+    # A reconnect by stop_watcher/TERM was a plug event: start as a fresh plug-in, no immediate re-cut.
+    [ -e "$FRESHF" ] && { rm -f "$FRESHF"; since=$(uptime_s); drained=1; }
+    [ -e "$DRAINF" ] && cron_install   # idempotent; heals a crontab rewritten since
     tapered=0                     # consecutive polls with the charge current tapered off
     while :; do
-        if [ "$(online)" != "1" ]; then
+        if ! plugged; then
+            if [ -e "$HIZF" ] || [ -e "$HIZP" ]; then
+                [ "$was" = "0" ] || log "power source lost while draining"
+                hiz_exit "charger unplugged"
+            fi
+            # a real unplug ends this plug-in; online reading 0 for ~5 s after our own reconnect does not
+            v=$(cat "$BUCK/vbus_adc" 2>/dev/null)
+            case "$v" in ''|*[!0-9]*) v=0 ;; esac
+            [ "$v" -ge "$HIZ_VBUS_MIN" ] || drained=""
             if [ "$was" != "0" ]; then
                 log "unplugged - on battery, limit stays armed"
             fi
@@ -319,6 +510,7 @@ watch_loop() {
             # The watcher is the only writer in full mode (the CLI just sets the
             # flag), so no gate_on can race a release; gate_on below is only
             # reachable once FULLF is gone.
+            wexit "full charge"   # never drain during a full charge
             held && release_gate
             fs=$(cat "$FULLF" 2>/dev/null)   # start uptime, written by `full`
             case "$fs" in ''|*[!0-9]*) fs=$(uptime_s); echo "$fs" > "$FULLF" ;; esac
@@ -346,11 +538,22 @@ watch_loop() {
                 continue
             fi
         fi
-        if [ "$(cap)" -ge "$lim" ]; then
+        cap_num
+        if [ -z "$c" ]; then
+            wexit "capacity unreadable"
+            held && release_gate   # as before: on any failure the device just charges normally
+        elif [ "$c" -ge "$lim" ]; then
             gate_on
             hot=""
-        elif held; then
-            release_gate
+            # Gate first: the input comes back with charging already blocked.
+            if [ ! -e "$DRAINF" ]; then wexit "drain mode off"
+            elif [ "$c" -le "$lim" ]; then wexit "limit reached"
+            elif ! temp_ok; then wexit "battery temperature out of range"
+            elif [ -z "$drained" ]; then hiz_enter "$c" "$lim"
+            fi
+        else
+            held && release_gate
+            wexit "below the limit"
         fi
         sleep "$POLL" & wait $!   # ash defers traps during a foreground sleep; `wait` lets TERM in at once
     done
@@ -405,6 +608,7 @@ case "$1" in
         exit 1
     fi
     stop_watcher
+    rm -f "$FRESHF"
     held && gate_off
     rm -f "$CONF"
     remove_init
@@ -430,6 +634,8 @@ case "$1" in
     # Called by the init script at boot (in the background). Restarts the
     # watcher if armed. The charger drivers may probe after rc.d S99, so wait
     # up to ~2 min for their sysfs nodes instead of giving up silently.
+    failsafe
+    [ -e "$DRAINF" ] && cron_install
     l=$(armed_limit) || exit 0
     n=0
     while ! ( need ) >/dev/null 2>&1; do
@@ -440,6 +646,7 @@ case "$1" in
         fi
         sleep 2
     done
+    failsafe   # sysfs may have been late the first time
     acquire_lock || exit 1
     stop_watcher
     start_watcher "$l" settle
@@ -452,7 +659,7 @@ case "$1" in
     if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
         lm=$(cat $LIMF 2>/dev/null)
         fc=""; [ -e "$FULLF" ] && fc=" - full charge until 100 %"
-        if [ "$(online)" = "1" ]; then
+        if plugged; then
             echo "Limit     : active ($lm % gauge / ~$(gauge2gui $lm) % GUI, PID $p)$fc"
         else
             # Keep the "active (" prefix: GUI front-ends parse this line.
@@ -470,7 +677,60 @@ case "$1" in
     held && echo "Gate      : held - charging paused by glbattlimit"
     echo "Pump      : charge_en=$(cat $PUMP/charge_en)  (0=off 1=bypass 2=2:1)"
     echo "Buck      : charge_en=$(cat $BUCK/charge_en)"
+    ds=off
+    if [ -e "$DRAINF" ]; then
+        ds=on
+        [ -e "$HIZF" ] && [ "$(hiz_state)" = "1" ] && ds="on - draining (charger input cut)"
+    fi
+    echo "Drain     : $ds"
+    echo "Input     : hiz_mode=$(hiz_state) vbus=$(cat $BUCK/vbus_adc 2>/dev/null) mV"
     echo "Buck vreg : $(cat $BUCK/vreg) uV  (factory $VREG_NORMAL)"   # keep last: front-ends wait for this line
+    ;;
+
+  drain)
+    case "$2" in
+      on)
+        case "$(hiz_state)" in 0|1) ;; *) echo "ERROR: $BUCK/hiz_mode missing or unreadable - drain mode not supported."; exit 1 ;; esac
+        case "$(cat "$BUCK/vbus_adc" 2>/dev/null)" in ''|*[!0-9]*) echo "ERROR: $BUCK/vbus_adc missing or not numeric - drain mode not supported."; exit 1 ;; esac
+        acquire_lock || exit 1
+        [ -e "$DRAINF" ] || : > "$DRAINF"   # spare the flash
+        cron_install
+        log "drain mode on"
+        echo "Drain mode on: above the limit the router runs from its battery down to the limit."
+        echo "Safety net: cron checks every minute that the charger input is restored."
+        echo "WARNING: do not use drain mode on a power bank - with the input cut it draws ~0 mA and many switch off."
+        ;;
+      off)
+        acquire_lock || exit 1
+        # DRAINF first: the watcher cuts only while it exists. It is then stopped
+        # (killed after 3 s at most) before the reconnect, so no cut can land after
+        # it; the same limit is re-armed below.
+        rm -f "$DRAINF"
+        lm=""
+        p=$(cat "$PIDF" 2>/dev/null)
+        if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+            lm=$(cat "$LIMF" 2>/dev/null)
+            [ -n "$lm" ] || lm=$(armed_limit) || lm=$DEF_LIMIT
+            stop_watcher
+        fi
+        hiz_exit "drain mode off"; rc=$?
+        [ -z "$lm" ] || start_watcher "$lm"
+        if [ "$rc" != 0 ]; then
+            : > "$DRAINF"   # the failsafe must keep covering the cut
+            echo "ERROR: could not reconnect charger input"
+            exit 1
+        fi
+        # a cut still in place needs the failsafe (it handles HIZF/HIZP set, DRAINF gone)
+        [ -e "$HIZF" ] || [ -e "$HIZP" ] || cron_remove
+        log "drain mode off"
+        echo "Drain mode off."
+        ;;
+      *) echo "Usage: glbattlimit drain on|off"; exit 1 ;;
+    esac
+    ;;
+
+  _failsafe)
+    failsafe
     ;;
 
   _watch)
@@ -484,6 +744,7 @@ case "$1" in
     echo "  glbattlimit on [PERCENT] gui   enable limit, GUI scale (converted)"
     echo "  glbattlimit off                disable limit"
     echo "  glbattlimit full               lift the limit until 100 % full, then re-arm"
+    echo "  glbattlimit drain on|off       above the limit, run from the battery down to it (opt-in)"
     echo "  glbattlimit status             show state"
     echo ""
     echo "  Gauge and GUI use different scales - see status output."
