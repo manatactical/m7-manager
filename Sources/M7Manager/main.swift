@@ -3,6 +3,7 @@ import Combine
 import CryptoKit
 import Security
 import os
+import Sparkle
 
 // GUI-scale targets only; the Int is the sole value that reaches the remote shell.
 let presets = [70, 75, 80, 85, 90]
@@ -1305,6 +1306,12 @@ private struct RouterSettings: View {
 }
 
 private struct AboutSettings: View {
+    let updater: SPUUpdater
+    @State private var autoCheck: Bool
+    init(updater: SPUUpdater) {
+        self.updater = updater
+        _autoCheck = State(initialValue: updater.automaticallyChecksForUpdates)
+    }
     private var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
     }
@@ -1331,6 +1338,16 @@ private struct AboutSettings: View {
                     Link("Ko-fi", destination: URL(string: "https://ko-fi.com/artywal")!)
                 }
                 .font(.system(size: 12))
+                HStack {
+                    Button("Check for Updates…") {
+                        NSApp.activate(ignoringOtherApps: true)   // accessory app: Sparkle's window would open behind others
+                        updater.checkForUpdates()
+                    }
+                    .controlSize(.small)
+                    Toggle("Check automatically", isOn: $autoCheck)
+                        .toggleStyle(.checkbox).controlSize(.small)
+                        .onChange(of: autoCheck) { updater.automaticallyChecksForUpdates = $1 }
+                }
             }
         }
     }
@@ -1823,6 +1840,7 @@ private final class SettingsTabs: NSTabViewController {
 @MainActor final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let router = Router()
     let speedTest = SpeedTest()
+    private let updaterController = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let panel = PopoverPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private var settingsWindow: NSWindow?
@@ -1917,7 +1935,7 @@ private final class SettingsTabs: NSTabViewController {
         add("Menu Bar", "menubar.rectangle", MenuBarSettings(router: router))
         add("Speed Test", "speedometer", SpeedTestSettings(speedTest: speedTest))
         add("Router", "antenna.radiowaves.left.and.right", RouterSettings(router: router))
-        add("About", "info.circle", AboutSettings())
+        add("About", "info.circle", AboutSettings(updater: updaterController.updater))
         let w = NSWindow(contentViewController: tabs)
         w.styleMask = [.titled, .closable]
         w.title = "Settings"

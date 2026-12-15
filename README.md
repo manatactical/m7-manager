@@ -55,7 +55,8 @@ The cogwheel opens the settings window, with five tabs:
   below 35 %.
 - **Speed Test**: run a speed test from the Mac.
 - **Router**: the router address and **Run setup again...**.
-- **About**: version and links.
+- **About**: version, links, and **Check for Updates...** (the app also checks
+  GitHub releases on its own, via Sparkle).
 
 ## Data usage, speed and speed test
 
