@@ -460,6 +460,16 @@ func parseSpeedTest(_ out: String) -> SpeedResult? {
     return r == SpeedResult() ? nil : r
 }
 
+/// The pinned host key in known_hosts text, in ssh's own format ("SHA256:…"), so it can be compared with `ssh-keygen -l`.
+func hostKeyFingerprint(_ knownHosts: String) -> String? {
+    for line in knownHosts.split(whereSeparator: \.isNewline) {
+        let f = line.split(separator: " ")
+        guard f.count >= 3, let key = Data(base64Encoded: String(f[2])) else { continue }
+        return "SHA256:" + Data(SHA256.hash(data: key)).base64EncodedString().replacingOccurrences(of: "=", with: "")
+    }
+    return nil
+}
+
 func selfTest() -> Int32 {
     var failures = 0
     func check(_ ok: Bool, _ name: String) {
@@ -475,6 +485,10 @@ func selfTest() -> Int32 {
     Pump      : charge_en=0  (0=off 1=bypass 2=2:1)
     Buck vreg : 3900000 uV  (factory 4400000)
     """
+    // Expected value from `ssh-keygen -l -f` on the same line.
+    check(hostKeyFingerprint("192.168.8.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPH7SZB/xgMirKEl2TA8MvxWbIVCHWsd6Ofl5BwcugnN\n")
+          == "SHA256:YdfQk1LAyrN73J0MWlwYwSWzTk43x14LUnpax/3jBZg" && hostKeyFingerprint("") == nil, "host key fingerprint")
+
     let a = parseStatus(active)
     check(a.limit == "active (71 % gauge / ~80 % GUI, PID 26302)", "active limit")
     check(a.gauge == 65 && a.gui == 71, "active capacity")
@@ -679,6 +693,7 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     private var lastClients: (at: Date, list: [Client])?
     private var lastTraffic = Date.distantPast
     private var refreshing = false
+    private var apiAnswered = true
     /// The popover is open. get_list (live speed, top devices) is polled only then; the first sample after opening has no stale predecessor.
     var panelVisible = false {
         didSet {
@@ -710,8 +725,18 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         Task { await run(["status"]) }
         // Independent of `busy`: API polling never waits on, or reports into, the SSH path.
         Task {
+            // systemUptime stops while the Mac sleeps, so time asleep never counts as time offline.
+            var lastContact = ProcessInfo.processInfo.systemUptime
             while true {
-                await refreshAPI()
+                // No countdown before setup or while the first-launch disclaimer is still open.
+                if await refreshAPI() || needsSetup || !UserDefaults.standard.bool(forKey: "acceptedDisclaimer") {
+                    lastContact = ProcessInfo.processInfo.systemUptime
+                } else if ProcessInfo.processInfo.systemUptime - lastContact >= 120 {
+                    // API dead for 2 min: SSH gets the last word, so a rejected password alone never quits the app.
+                    // needsSetup again: the user may have opened setup while ssh ran (up to 20 s).
+                    if !(await ssh(host, ["status"])).ok && !needsSetup { NSApp.terminate(nil); return }
+                    lastContact = ProcessInfo.processInfo.systemUptime
+                }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
@@ -724,8 +749,10 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         await run(["status"])
     }
 
-    func refreshAPI() async {
-        guard !refreshing else { return }   // the poll loop and the popover opening must not log in twice in parallel
+    /// Returns false only when neither API call got an answer.
+    @discardableResult func refreshAPI() async -> Bool {
+        // The poll loop and the popover opening must not log in twice in parallel; a skipped call reports the last real result.
+        guard !refreshing else { return apiAnswered }
         refreshing = true
         defer { refreshing = false }
         do {
@@ -738,7 +765,9 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         signalChecked = true
         let st = try? await gl.systemStatus()
         battery = st?.battery; batteryTemp = st?.batteryTemp; cpuTemp = st?.cpuTemp; charger = st?.charger
+        apiAnswered = signalError == nil || st != nil
         await refreshData()
+        return apiAnswered
     }
 
     /// Live speed comes from per-client counter deltas on every poll; the SIM total is slow-moving, so it is fetched every 60 s.
@@ -1313,6 +1342,13 @@ private struct RouterSettings: View {
                         Text("Address").font(.system(size: 12)).foregroundColor(.secondary)
                         Spacer()
                         Text(router.host.isEmpty ? "?" : router.host).font(.system(size: 12))
+                    }
+                    HStack {
+                        Text("Fingerprint").font(.system(size: 12)).foregroundColor(.secondary)
+                        Spacer()
+                        // Public by design (the router sends it on every SSH connection); the "?" means no SSH connection has pinned it yet.
+                        Text((try? String(contentsOf: knownHostsURL, encoding: .utf8)).flatMap(hostKeyFingerprint) ?? "?")
+                            .font(.system(size: 10, design: .monospaced)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                     }
                     Button { router.beginSetup() } label: {
                         Text("Run setup again…").font(.system(size: 12))
