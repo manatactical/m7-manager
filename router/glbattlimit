@@ -193,8 +193,11 @@ gate_on() {
 # Returns 1 and keeps GATEF while the battery is outside 0..42.0 C: the stock
 # daemon only reacts to temperature zone changes, so charge_en=1 here could
 # restart charging on a hot (or frozen) battery. The watcher retries each poll.
+# `gate_off force` (only `off`) skips that check: nothing is left to retry, and
+# GL's own firmware keeps its temperature cutoff. The restore below still holds
+# (vreg never above 4.4 V, buck only if it was on and health reads Good).
 gate_off() {
-    temp_ok || return 1   # hot or frozen: write nothing
+    [ "$1" = force ] || temp_ok || return 1   # hot or frozen: write nothing
     sv=""; sb=""
     [ ! -e "$SAVEF" ] || read sv sb < "$SAVEF"
     # Restore what the vendor had, never above the factory 4.4 V.
@@ -813,13 +816,6 @@ case "$1" in
   off)
     need
     acquire_lock || exit 1
-    # Refuse rather than stop the watcher: with the gate held and nothing left
-    # to retry the release, the charger would stay paused indefinitely.
-    if held && ! temp_ok; then
-        echo "Battery temperature out of range or unreadable (raw '$bt', tenths of C): the limit stays on so charging is not restarted."
-        echo "Try again once it has cooled."
-        exit 1
-    fi
     lm=$(cat "$LIMF" 2>/dev/null)
     stop_watcher
     rm -f "$FRESHF"
@@ -831,7 +827,8 @@ case "$1" in
         echo "Try again; if it persists, unplug and replug the charger."
         exit 1
     fi
-    held && { gate_off || echo "WARNING: could not release the charger gate (see logread)."; }
+    # force: a refusal here would leave the charger paused with no watcher to retry
+    held && { gate_off force || echo "WARNING: could not release the charger gate (see logread)."; }
     rm -f "$CONF" "$DRAINF"
     remove_init
     cron_remove   # nothing of ours is left to watch: the failsafe goes too
@@ -960,7 +957,7 @@ case "$1" in
     ;;
 
   uninstall)
-    # off first (its own lock): if it refuses (cut not reconnected, battery hot) nothing is removed
+    # off first (its own lock): if it refuses (cut not reconnected) nothing is removed
     "$SELF" off || { echo "ERROR: not uninstalled - 'off' failed (see above), nothing was removed."; exit 1; }
     cron_remove
     remove_init
