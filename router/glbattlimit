@@ -220,6 +220,22 @@ release_gate() {
     fi
 }
 
+# A gate left by an earlier watcher or before a reboot (GATEF is in /tmp, and a
+# reboot may not reset the chargers' registers: UNVERIFIED, Phase 0) shows as
+# buck charge_en=0 with vreg below 4.4 V while a limit is armed (CONF is our
+# marker). Adopt it, so the loop releases it, with the temperature and health
+# checks, rather than assuming everything is released.
+adopt_gate() {
+    held && return 0
+    armed_limit >/dev/null || return 0
+    [ "$(cat "$BUCK/charge_en" 2>/dev/null)" = "0" ] || return 0
+    av=$(vreg_now)
+    case "$av" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$av" -ge "$VREG_MIN" ] && [ "$av" -lt "$VREG_NORMAL" ] || return 0
+    : > "$GATEF"
+    log "charger found gated (buck off, vreg $av uV) - adopted, released once below the limit"
+}
+
 # True while a gate we set is in place, even one left by a killed watcher.
 # The flag lives in /tmp, so a reboot (which also resets the chargers) clears it.
 held() { [ -e "$GATEF" ]; }
@@ -654,6 +670,7 @@ watch_loop() {
     # A reconnect by stop_watcher/TERM was a plug event: start as a fresh plug-in, no immediate re-cut.
     [ -e "$FRESHF" ] && { rm -f "$FRESHF"; since=$(uptime_s); drained=1; }
     [ -e "$DRAINF" ] && cron_install   # idempotent; heals a crontab rewritten since
+    adopt_gate
     tapered=0                     # consecutive polls with the charge current tapered off
     while :; do
         uptime_s > "$HBF"
