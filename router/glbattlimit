@@ -566,19 +566,21 @@ failsafe() {
     fi
 }
 
-# Boot: a cut left over with no marker of ours (flash files lost, e.g. in a
-# firmware upgrade) would drain the router flat. hiz_mode shows a cut while the
-# cable is in (vbus up) yet online=0: nothing but a cut explains that, so
-# reconnect it, read-back verified. After a cut of ours (markers) the failsafe decides.
+# Boot: a cut of ours (HIZP survives reboot and firmware upgrade) that the failsafe
+# left in place. hiz_mode shows a cut while the cable is in (vbus up) yet online=0:
+# nothing but a cut explains that, so reconnect it, read-back verified. Without
+# HIZP the cut is not ours (GL's own firmware makes one too): never touched.
 orphan_cut() {
-    hiz_owned && return 0
+    [ -e "$HIZP" ] || return 0
+    hiz_owned   # restores HIZF from HIZP: the reconnect then writes only the opposite of the cutting value
     [ "$(hiz_state)" = "1" ] || return 0
     [ "$(online)" = "0" ] || return 0
     ov=$(cat "$BUCK/vbus_adc" 2>/dev/null)
     case "$ov" in ''|*[!0-9]*) return 0 ;; esac
     [ "$ov" -ge "$HIZ_VBUS_MIN" ] || return 0
     if hiz_reconnect; then
-        log "orphaned charger input cut reconnected (vbus $ov mV, no marker)"
+        hiz_forget
+        log "orphaned charger input cut reconnected (vbus $ov mV)"
     else
         log "orphaned charger input cut: could not reconnect"
     fi
