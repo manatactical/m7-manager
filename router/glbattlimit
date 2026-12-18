@@ -52,6 +52,9 @@ VREG_FLOOR=3900000        # lowest value used for gating (uV)
 VREG_MIN=3500000          # SGM41542S VREG range 3.5..4.77 V: never write below,
 VREG_MAX=4770000          # and a current value above 4.77 V is not uV (see set_vreg)
 VREG_MARGIN=150           # mV below current terminal voltage
+# Bump whenever the wrapper's whitelist (glbattlimit-ssh) or a verb the Mac app uses changes:
+# the app compares this with the `Version` line of `status` and asks to run setup again.
+GLBL_VERSION=2
 DEF_LIMIT=80
 POLL=15                   # seconds between checks while on USB-C power
 FULL_TAPER=50             # charge current at or below this ends a full charge (see watch_loop)
@@ -881,6 +884,7 @@ case "$1" in
 
   status)
     need
+    echo "Version   : $GLBL_VERSION"
     if watcher_alive; then   # not a bare kill -0: a recycled PID is no watcher
         lm=$(cat $LIMF 2>/dev/null)
         fc=""; [ -e "$FULLF" ] && fc=" - full charge until 100 %"

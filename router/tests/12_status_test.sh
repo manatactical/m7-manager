@@ -8,4 +8,10 @@ case "$out" in
   *"Limit     : armed (80 % gauge) but watcher not running"*) ;;
   *) echo "FAIL: status reports a watcher for a non-watcher PID: $out"; fail=1 ;;
 esac
+
+# The Mac app reads Version first and Buck vreg last; Version must match GLBL_VERSION.
+want=$(sed -n 's/^GLBL_VERSION=\([0-9][0-9]*\)$/\1/p' "$SCRIPT")
+expect "first line" "$(echo "$out" | sed -n 1p)" "Version   : $want"
+expect "last line" "$(echo "$out" | tail -1 | cut -c1-11)" "Buck vreg :"
+
 finish 12_status_test
