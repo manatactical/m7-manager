@@ -65,6 +65,7 @@ LIMF=$R/tmp/glbattlimit.limit
 LOCKD=$R/tmp/glbattlimit.lock
 FULLF=$R/tmp/glbattlimit.full         # present during a one-off full charge (/tmp: a reboot resumes the limit)
 GATEF=$R/tmp/glbattlimit.gated        # present while our gate is applied
+SAVEF=$R/tmp/glbattlimit.saved        # "vreg buck_charge_en" as the vendor left them before the first gate
 CONF=$R/etc/glbattlimit.conf          # armed limit (gauge %), survives reboot
 INITF=$R/etc/init.d/glbattlimit       # resumes the armed limit at boot
 DRAINF=$R/etc/glbattlimit.drain       # present = drain mode enabled, survives reboot
@@ -145,6 +146,10 @@ set_vreg() {
     return 0
 }
 
+# What the release must put back: vreg may be below 4.4 V and the buck off for
+# the vendor's own reasons (temperature zone), which we must not override.
+save_regs() { echo "$(vreg_now) $(cat "$BUCK/charge_en" 2>/dev/null)" > "$SAVEF"; }
+
 # Returns 1 when the vreg write was refused or failed: the chargers are then not touched.
 gate_on() {
     [ -z "$vstop" ] || return 1
@@ -153,11 +158,11 @@ gate_on() {
     [ "$t" -lt "$VREG_FLOOR" ] && t=$VREG_FLOOR
     # An impossible voltage reading must never raise vreg: the floor is the safe choice.
     [ "$t" -gt "$VREG_NORMAL" ] && t=$VREG_FLOOR
-    new=""; held || new=1
+    new=""; held || { new=1; save_regs; }
     : > "$GATEF"
     set_vreg "$t"; rc=$?
     if [ "$rc" != 0 ]; then
-        [ "$rc" = 1 ] && [ -n "$new" ] && rm -f "$GATEF"   # nothing was written
+        [ "$rc" = 1 ] && [ -n "$new" ] && rm -f "$GATEF" "$SAVEF"   # nothing was written
         return 1
     fi
     echo 0 > "$PUMP/charge_en" 2>/dev/null
@@ -177,10 +182,19 @@ gate_on() {
 # restart charging on a hot (or frozen) battery. The watcher retries each poll.
 gate_off() {
     temp_ok || return 1   # hot or frozen: write nothing
-    [ "$(cat "$PUMP/charge_en" 2>/dev/null)" = "0" ] &&
+    sv=""; sb=""
+    [ ! -e "$SAVEF" ] || read sv sb < "$SAVEF"
+    # Restore what the vendor had, never above the factory 4.4 V.
+    tv=$VREG_NORMAL
+    case "$sv" in ''|*[!0-9]*) ;; *) [ "$sv" -ge "$VREG_MIN" ] && [ "$sv" -lt "$tv" ] && tv=$sv ;; esac
+    set_vreg "$tv" || return 1
+    # Re-enable the buck only if it was on before and the battery reports Good
+    # (no health file: as before). A buck the vendor had off stays off.
+    h=$(cat "$BAT/health" 2>/dev/null)
+    [ "$(cat "$PUMP/charge_en" 2>/dev/null)" = "0" ] && [ "$sb" != "0" ] &&
+        { [ -z "$h" ] || [ "$h" = "Good" ]; } &&
         echo 1 > "$BUCK/charge_en" 2>/dev/null
-    set_vreg "$VREG_NORMAL" || return 1
-    rm -f "$GATEF"
+    rm -f "$GATEF" "$SAVEF"
 }
 
 # Battery temperature ($BAT/temp, tenths of C) is inside 0..42.0 C. Sets bt.
