@@ -847,8 +847,7 @@ case "$1" in
 
   status)
     need
-    p=$(cat "$PIDF" 2>/dev/null)
-    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+    if watcher_alive; then   # not a bare kill -0: a recycled PID is no watcher
         lm=$(cat $LIMF 2>/dev/null)
         fc=""; [ -e "$FULLF" ] && fc=" - full charge until 100 %"
         if plugged; then
