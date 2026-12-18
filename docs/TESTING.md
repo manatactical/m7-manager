@@ -22,11 +22,12 @@ PUMP=/sys/class/power_supply/sgm41600-standalone/device/sgm41600
 dash -n router/glbattlimit && sh -n router/glbattlimit && dash -n router/glbattlimit-ssh
 sh router/tests/run.sh dash      # every line PASS, exit 0
 sh router/tests/run.sh sh        # same
+sh router/tests/run.sh "busybox sh"   # same, on Linux (CI does this on every push)
 swift build                      # Build complete, no new warnings
 .build/debug/M7Manager --selftest; echo "exit=$?"   # every line "ok", exit=0
 ```
 
-The router tests use a fake sysfs (`GLBATTLIMIT_ROOT`), so they do not exercise BusyBox ash or the real drivers. That is what sections 2-5 are for.
+The router tests use a fake sysfs (`GLBATTLIMIT_ROOT`), so they do not exercise the real drivers (and BusyBox ash only where `busybox` is installed: Linux, CI). That is what sections 2-5 are for.
 
 ## 2. Phase 0 probe (router, read-only)
 
@@ -57,7 +58,7 @@ Questions this answers (the code assumes them, see `router/README.md`):
 Install it with the app (section 5.1) or by hand, as in `router/README.md`. Run `logread -f -e glbattlimit` in a second SSH session for the whole section.
 
 ### 3.1 Limit basics
-- [ ] `glbattlimit status` prints every line, and `Buck vreg` comes last.
+- [ ] `glbattlimit status` prints every line, `Version : N` comes first and matches `GLBL_VERSION` in the bundled script (`grep ^GLBL_VERSION= router/glbattlimit`), and `Buck vreg` comes last.
 - [ ] `glbattlimit on 70` with the charger plugged in and the gauge above 70: within about 60 s after plug-in (180 s after boot), `Gate : held` shows, the pump reads `charge_en=0`, the buck reads `charge_en=0`, and `vreg` is between 3900000 and 4400000.
 - [ ] Gauge below the limit: the gate is released, `vreg` goes back to the saved value (at most 4400000), and charging resumes (`Current` > 0).
 - [ ] `glbattlimit on 49` and `glbattlimit on abc` are refused.
@@ -75,6 +76,7 @@ Install it with the app (section 5.1) or by hand, as in `router/README.md`. Run 
 ### 3.4 Temperature
 - [ ] A normal `temp` keeps the normal behaviour.
 - [ ] Hard to cause safely, so check it in the log only if it happens: above 42 °C, `gate_off` writes nothing (no `vreg` change every 15 s).
+- [ ] `glbattlimit off` with the temperature unreadable or out of range (a sensor fault; if you cannot cause one, run the offline test 03) releases anyway: exit 0, `Gate` gone, `vreg` back to the saved value (never above 4400000), and the buck stays off if `health` is not `Good`.
 
 ### 3.5 Lock and watcher
 - [ ] Two `glbattlimit on 70` calls at the same time: one watcher only (`pidof` / `ps | grep _watch`).
@@ -93,6 +95,7 @@ Before you start: the battery is above the limit and above 20 %, the charger is 
 - [ ] No cron: stop crond (`/etc/init.d/cron stop`). The script either restarts it or refuses to cut. A cut must never happen without crond running. Start crond again afterwards.
 - [ ] `glbattlimit off` during a cut: the input reconnects, then `off` completes. If the reconnect cannot be verified, `off` exits 1 and keeps the cron failsafe.
 - [ ] Reboot during a cut: after boot the input is connected again (orphaned-cut reconnect), and `/etc/glbattlimit.hiz` holds the new `boot_id` or is gone.
+- [ ] Reboot with an input cut that is not ours (`/etc/glbattlimit.hiz` absent, for example one GL's own firmware made): nothing is written to `hiz_mode`, and the log has no "orphaned" line. With the file present, it is reconnected.
 - [ ] `glbattlimit drain off`.
 
 ## 5. Mac app against the router
@@ -106,11 +109,14 @@ Before you start: the battery is above the limit and above 20 %, the charger is 
 - [ ] On the router, the key line in `/etc/dropbear/authorized_keys` has `command="/usr/bin/glbattlimit-ssh"` and ends with ` m7-manager`.
 - [ ] The restricted key cannot run anything else: `ssh -i ~/Library/Application\ Support/M7Manager/id_ed25519 root@<router> id` prints `ERROR: command not allowed`.
 
+- [ ] `known_hosts` already holds a second router or another key type: setup appends this router and does not wipe the other entries. A router that only has an RSA or ECDSA host key still gets the fingerprint prompt.
+- [ ] App update with the OLD router script still installed (older `GLBL_VERSION` or no `Version` line): the app asks to run setup again (version mismatch). Before setup, `full off` and Remove fail with "command not allowed", not silently.
+
 ### 5.2 Controls
 - [ ] Limit presets and Off update `status` in the popover.
 - [ ] Full charge, then press it again: the app sends `full off`, and the limit is back.
 - [ ] Drain toggle on: a confirmation alert with the power-bank warning. Cancel leaves it off. Turning it off needs no confirmation.
-- [ ] A warning from the router (for example the temperature refusal) shows in the app, not just a silent status.
+- [ ] A warning from the router (for example a drain cut that cannot be reconnected) shows in the app, not just a silent status.
 - [ ] Switch Wi-Fi or network and back: the API data recovers by itself (new login), with no error.
 
 ### 5.3 Remove from router
@@ -123,6 +129,9 @@ Before you start: the battery is above the limit and above 20 %, the charger is 
   ```
 - [ ] The chargers are back to factory values: `vreg` 4400000, the buck `charge_en` 1, and charging resumes.
 - [ ] With a drain cut that cannot be released, removal fails, the router's message shows in the app, and the key stays.
+
+### 5.4 CI
+- [ ] Before a release: the latest GitHub Actions run (workflow `test`) is green on the release commit, including the router tests under `busybox sh`.
 
 ## 6. Firmware upgrade (only when a new GL firmware is out)
 
