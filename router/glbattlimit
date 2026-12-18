@@ -231,17 +231,21 @@ acquire_lock() {
     n=0
     while ! mkdir "$LOCKD" 2>/dev/null; do
         owner=$(cat "$LOCKD/pid" 2>/dev/null)
+        case "$owner" in *[!0-9]*) owner="" ;; esac   # garbage = no pid
         if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
             rm -f "$LOCKD/pid"
             rmdir "$LOCKD" 2>/dev/null || true
             continue
         fi
         n=$((n + 1))
+        [ "$n" -lt 15 ] || { echo "ERROR: another charge-limit operation is busy."; return 1; }
+        # No pid after 2 s: its owner died between mkdir and writing it. The pid
+        # file must go too, or rmdir fails and the loop spins.
         if [ -z "$owner" ] && [ "$n" -ge 2 ]; then
+            rm -f "$LOCKD/pid"
             rmdir "$LOCKD" 2>/dev/null || true
             continue
         fi
-        [ "$n" -lt 15 ] || { echo "ERROR: another charge-limit operation is busy."; return 1; }
         sleep 1
     done
     echo $$ > "$LOCKD/pid"
@@ -933,6 +937,8 @@ case "$1" in
     ;;
 
   _failsafe)
+    # The lock keeps it from racing on/off/resume; a busy lock just skips this run (cron retries in a minute).
+    acquire_lock >/dev/null || exit 0
     failsafe
     ;;
 
