@@ -941,6 +941,12 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
                 guard k.terminationStatus == 0 else { throw GLError("Could not create the SSH key.") }
                 generated = true
             }
+            // The key is a credential: keep it out of Time Machine and other backups.
+            for var u in [appDir, keyURL] {
+                var v = URLResourceValues()
+                v.isExcludedFromBackup = true
+                try? u.setResourceValues(v)
+            }
             guard let a = Bundle.main.url(forResource: "glbattlimit", withExtension: nil),
                   let b = Bundle.main.url(forResource: "glbattlimit-ssh", withExtension: nil) else {
                 throw GLError("The app is missing its bundled router scripts. Download the app again.")
