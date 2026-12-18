@@ -5,8 +5,8 @@ load
 
 keep_files; keep_files
 conf=$root/etc/sysupgrade.conf
-expect "keep list lines" "$(wc -l < "$conf" | tr -d ' ')" 5
-for f in /etc/glbattlimit.conf /etc/glbattlimit.drain /etc/glbattlimit.hiz /etc/init.d/glbattlimit "$SELF"; do
+expect "keep list lines" "$(wc -l < "$conf" | tr -d ' ')" 6
+for f in /etc/glbattlimit.conf /etc/glbattlimit.drain /etc/glbattlimit.hiz /etc/init.d/glbattlimit "$SELF" /usr/bin/glbattlimit-ssh; do
     grep -qxF "$f" "$conf" || { echo "FAIL: $f not kept"; fail=1; }
 done
 

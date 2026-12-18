@@ -365,7 +365,7 @@ EOF_INIT
 # sysupgrade.conf is honoured (Phase 0 probe), hence also README: drain off first.
 keep_files() {
     [ -d "${SYSUPF%/*}" ] || return 0
-    for f in "$SELF" "${CONF#$R}" "${DRAINF#$R}" "${HIZP#$R}" "${INITF#$R}"; do
+    for f in "$SELF" "${CONF#$R}" "${DRAINF#$R}" "${HIZP#$R}" "${INITF#$R}" /usr/bin/glbattlimit-ssh; do
         grep -qxF "$f" "$SYSUPF" 2>/dev/null || echo "$f" >> "$SYSUPF"
     done
 }
@@ -962,7 +962,7 @@ case "$1" in
     remove_init
     rm -f "$R"/etc/glbattlimit.*
     rm -rf "$R"/tmp/glbattlimit.*
-    for f in "$SELF" "${CONF#$R}" "${DRAINF#$R}" "${HIZP#$R}" "${INITF#$R}"; do strip_lines "$SYSUPF" -xF "$f"; done
+    for f in "$SELF" "${CONF#$R}" "${DRAINF#$R}" "${HIZP#$R}" "${INITF#$R}" /usr/bin/glbattlimit-ssh; do strip_lines "$SYSUPF" -xF "$f"; done
     strip_lines "$R/etc/dropbear/authorized_keys" -e ' m7-manager$'
     rm -f "$R/usr/bin/glbattlimit-ssh"
     rm -f "$R/usr/bin/glbattlimit"   # last: the running script is already read
