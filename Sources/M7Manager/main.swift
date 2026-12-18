@@ -486,14 +486,29 @@ func parseSpeedTest(_ out: String) -> SpeedResult? {
     return r == SpeedResult() ? nil : r
 }
 
-/// The key `host` has in known_hosts text, in ssh's own format ("SHA256:…"), so it can be compared with `ssh-keygen -l`.
-func hostKeyFingerprint(_ knownHosts: String, host: String) -> String? {
-    for line in knownHosts.split(whereSeparator: \.isNewline) {
+/// The keys `host` has in known_hosts text, in ssh's own format ("SHA256:…"), so they can be compared with `ssh-keygen -l`.
+/// The hash covers the base64 key blob only, so it is the same for every key type.
+func hostKeyFingerprints(_ knownHosts: String, host: String) -> [String] {
+    knownHosts.split(whereSeparator: \.isNewline).compactMap { line in
         let f = line.split(separator: " ")
-        guard f.count >= 3, f[0] == host, let key = Data(base64Encoded: String(f[2])) else { continue }
+        guard f.count >= 3, f[0] == host, let key = Data(base64Encoded: String(f[2])) else { return nil }
         return "SHA256:" + Data(SHA256.hash(data: key)).base64EncodedString().replacingOccurrences(of: "=", with: "")
     }
-    return nil
+}
+
+func hostKeyFingerprint(_ knownHosts: String, host: String) -> String? { hostKeyFingerprints(knownHosts, host: host).first }
+
+/// `existing` known_hosts text plus the `new` lines whose host and key type are not already pinned; other hosts' lines stay.
+func mergeKnownHosts(_ existing: String, adding new: [String]) -> String {
+    var out = existing.isEmpty || existing.hasSuffix("\n") ? existing : existing + "\n"
+    var seen = Set(existing.split(whereSeparator: \.isNewline).compactMap { l -> String? in
+        let f = l.split(separator: " "); return f.count >= 2 ? f[0] + " " + f[1] : nil })
+    for l in new {
+        let f = l.split(separator: " ")
+        guard f.count >= 3, seen.insert(f[0] + " " + f[1]).inserted else { continue }
+        out += l + "\n"
+    }
+    return out
 }
 
 func selfTest() -> Int32 {
@@ -521,6 +536,11 @@ func selfTest() -> Int32 {
     check(parseStatus(active).version == nil && parseStatus("Version   : x").version == nil, "status without version -> nil")
     check(scriptVersion("#!/bin/sh\n# x\nGLBL_VERSION=12\nfoo=1\n") == 12 && scriptVersion("#!/bin/sh\nOTHER=1\n") == nil
           && scriptVersion("GLBL_VERSION=\n") == nil, "bundled script version regex")
+    let kh = "10.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPH7SZB/xgMirKEl2TA8MvxWbIVCHWsd6Ofl5BwcugnN\n"
+    let rsa = "192.168.8.1 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC7\n"
+    check(hostKeyFingerprint(rsa, host: "192.168.8.1")?.hasPrefix("SHA256:") == true, "rsa host key fingerprint")
+    let merged = mergeKnownHosts(kh, adding: rsa.split(separator: "\n").map(String.init))
+    check(merged == kh + rsa && mergeKnownHosts(merged, adding: [rsa.trimmingCharacters(in: .newlines)]) == merged, "known_hosts append keeps other hosts, no duplicate")
 
     let a = parseStatus(active)
     check(a.limit == "active (71 % gauge / ~80 % GUI, PID 26302)", "active limit")
@@ -908,19 +928,21 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         setupError = nil
     }
 
-    /// The router's ed25519 host key line, fetched without sending any secret.
-    private func scanHostKey(_ h: String) async -> String? {
+    /// The router's host key lines (ed25519 first, then ecdsa, then rsa), fetched without sending any secret.
+    private func scanHostKey(_ h: String) async -> [String] {
         await withCheckedContinuation { cont in
             let k = Process(), o = Pipe()
             k.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keyscan")
-            k.arguments = ["-T", "5", "-t", "ed25519", h]
+            k.arguments = ["-T", "5", h]
             k.standardOutput = o
             k.standardError = FileHandle.nullDevice
             k.terminationHandler = { _ in
                 let text = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                cont.resume(returning: text.split(whereSeparator: \.isNewline).first { !$0.hasPrefix("#") }.map(String.init))
+                let rank = ["ssh-ed25519": 0, "ecdsa-sha2-nistp256": 1, "ecdsa-sha2-nistp384": 1, "ecdsa-sha2-nistp521": 1, "ssh-rsa": 2]
+                let lines = text.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("#") }.map(String.init)
+                cont.resume(returning: lines.sorted { rank[$0.split(separator: " ").dropFirst().first.map(String.init) ?? ""] ?? 9 < rank[$1.split(separator: " ").dropFirst().first.map(String.init) ?? ""] ?? 9 })
             }
-            do { try k.run() } catch { cont.resume(returning: nil) }
+            do { try k.run() } catch { cont.resume(returning: []) }
         }
     }
 
@@ -928,19 +950,23 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     private func pinHostKey(_ h: String) async throws {
         if (try? String(contentsOf: knownHostsURL, encoding: .utf8)).flatMap({ hostKeyFingerprint($0, host: h) }) != nil { return }
         setupMessage = "Reading the router's identity..."
-        guard let line = await scanHostKey(h), let fp = hostKeyFingerprint(line, host: h) else {
+        let lines = await scanHostKey(h)
+        let fps = hostKeyFingerprints(lines.joined(separator: "\n"), host: h)
+        guard !fps.isEmpty else {
             throw GLError("Could not read the router's host key. Check the address and that the router is reachable.")
         }
         NSApp.activate(ignoringOtherApps: true)   // accessory app: the alert would open behind other windows
         let a = NSAlert()
         a.alertStyle = .warning
         a.messageText = "Trust this router?"
-        a.informativeText = "\(h) identifies itself as\n\n\(fp)\n\nOnly continue if this is your router. The admin password is sent to it next."
+        a.informativeText = "\(h) identifies itself as\n\n\(fps.joined(separator: "\n"))\n\nOnly continue if this is your router. The admin password is sent to it next."
         a.addButton(withTitle: "Trust and Continue")
         a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { throw GLError("Setup cancelled: the router's identity was not confirmed.") }
         try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try (line + "\n").write(to: knownHostsURL, atomically: true, encoding: .utf8)
+        // Append, never overwrite: other hosts' pins stay. Every key the user confirmed is pinned, since ssh accepts any matching one.
+        let old = (try? String(contentsOf: knownHostsURL, encoding: .utf8)) ?? ""
+        try mergeKnownHosts(old, adding: lines).write(to: knownHostsURL, atomically: true, encoding: .utf8)
     }
 
     /// One password-authenticated ssh session installs glbattlimit and a forced-command key; then a restricted `status` proves it works.
