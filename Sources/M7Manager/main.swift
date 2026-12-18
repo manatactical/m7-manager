@@ -1757,11 +1757,7 @@ struct MenuView: View {
                 }
                 .buttonStyle(MenuBarButtonStyle(tint: noLimit ? .white : .secondary))
                 .background(RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(noLimit ? 0.2 : 0)))
-                Button {
-                    // Re-arming the same limit stops the full charge (the router drops its full-charge flag on re-arm).
-                    let cmd = full ? router.status?.limitGUI.map { ["on", "\($0)", "gui"] } : ["full"]
-                    if let cmd { Task { await router.run(cmd) } }
-                } label: {
+                Button { Task { await router.run(full ? ["full", "off"] : ["full"]) } } label: {
                     Group {
                         if full { FullChargeActive() } else { Label("Full charge", systemImage: "battery.100.bolt") }
                     }
