@@ -23,6 +23,7 @@ struct Status: Equatable {
     var currentMA: Int?
     var online: Bool?
     var drain: String?      // raw text after "Drain :"; nil on a router script from before the drain switch
+    var version: Int?       // router script's "Version :"; nil on a script from before versioning
     /// One-off full charge in progress: the router appends "full charge" to the Limit line.
     var fullCharge: Bool { limit?.contains("full charge") ?? false }
     /// Armed limit on the GUI scale: "active (71 % gauge / ~80 % GUI, PID 1)" -> 80.
@@ -66,8 +67,18 @@ func parseStatus(_ out: String) -> Status {
         gui: cap.count >= 2 ? cap[1] : nil,
         currentMA: f["Current"]?.split(separator: " ").first.flatMap { Int($0) },
         online: f["Charger"].flatMap { $0.hasPrefix("online=") ? $0.dropFirst(7).first.map { $0 == "1" } : nil },
-        drain: f["Drain"]
+        drain: f["Drain"],
+        version: f["Version"].flatMap { Int($0) }
     )
+}
+
+/// The `GLBL_VERSION=N` of a router script's text; nil when it has none.
+func scriptVersion(_ text: String) -> Int? {
+    text.split(whereSeparator: \.isNewline).lazy.compactMap { l -> Int? in
+        guard l.hasPrefix("GLBL_VERSION=") else { return nil }
+        let d = l.dropFirst(13).prefix { $0.isNumber }
+        return d.isEmpty ? nil : Int(d)
+    }.first
 }
 
 struct Signal: Equatable {
@@ -505,6 +516,12 @@ func selfTest() -> Int32 {
     check(hostKeyFingerprint(pinned, host: "192.168.8.1") == "SHA256:YdfQk1LAyrN73J0MWlwYwSWzTk43x14LUnpax/3jBZg"
           && hostKeyFingerprint(pinned, host: "10.0.0.1") == nil && hostKeyFingerprint("", host: "192.168.8.1") == nil, "host key fingerprint, looked up by host")
 
+    let withVersion = parseStatus("Version   : 3\n" + active)
+    check(withVersion.version == 3 && withVersion.limit == parseStatus(active).limit, "status version parsed")
+    check(parseStatus(active).version == nil && parseStatus("Version   : x").version == nil, "status without version -> nil")
+    check(scriptVersion("#!/bin/sh\n# x\nGLBL_VERSION=12\nfoo=1\n") == 12 && scriptVersion("#!/bin/sh\nOTHER=1\n") == nil
+          && scriptVersion("GLBL_VERSION=\n") == nil, "bundled script version regex")
+
     let a = parseStatus(active)
     check(a.limit == "active (71 % gauge / ~80 % GUI, PID 26302)", "active limit")
     check(a.gauge == 65 && a.gui == 71, "active capacity")
@@ -821,6 +838,16 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
                 dataError = error.localizedDescription
             }
         }
+    }
+
+    /// Version of the router script shipped in this app; Sparkle updates the app but not the router.
+    static let bundledVersion: Int? = Bundle.main.url(forResource: "glbattlimit", withExtension: nil)
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) }.flatMap(scriptVersion)
+
+    /// The router answered but runs another script than the one bundled (or a pre-versioning one).
+    var scriptOutdated: Bool {
+        guard let s = status, let b = Self.bundledVersion else { return false }
+        return s.version != b
     }
 
     func run(_ cmd: [String]) async {
@@ -1835,6 +1862,15 @@ struct MenuView: View {
                 if router.needsSetup {
                     SetupForm(router: router).padding(12).panelStyle().padding(.horizontal, 12)
                 } else {
+                    if router.error == nil, router.scriptOutdated {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 12)).foregroundColor(.orange)
+                            Text("The router script is older than this app: run setup again.").font(.system(size: 11)).foregroundColor(.secondary).lineLimit(3)
+                            Spacer(minLength: 0)
+                            Button("Run setup") { router.beginSetup() }.font(.system(size: 11))
+                        }
+                        .padding(12).panelStyle().padding(.horizontal, 12)
+                    }
                     if let e = router.error ?? (router.status?.armedNotRunning == true ? "Limit set but not running — tap a limit to restart" : nil) {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "exclamationmark.circle.fill").font(.system(size: 12)).foregroundColor(.orange)
