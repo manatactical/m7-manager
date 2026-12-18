@@ -115,8 +115,14 @@ the transfer counter:
 wc -c /usr/bin/glbattlimit; sh -n /usr/bin/glbattlimit && echo "SYNTAX OK"
 ```
 
-A firmware update overwrites `/usr/bin`, so re-run the install line after
-flashing. Nothing else needs to be restored.
+**Before flashing firmware run `glbattlimit drain off`**, so the charger input
+is connected while the router reboots. `on` adds the script, `/etc/glbattlimit.*`
+and the init script to `/etc/sysupgrade.conf`, so a firmware update should keep
+them; check with `ls /usr/bin/glbattlimit` afterwards and re-run the install
+line if it is gone. (Whether the stock sysupgrade keeps them has not been
+verified on 4.8.5.) If a cut is found at boot with no marker of ours left
+(cable in, `hiz_mode` 1, `online` 0), the boot-time resume reconnects it and
+logs it.
 
 ## Usage
 
