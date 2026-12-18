@@ -130,7 +130,8 @@ logs it.
 |---|---|
 | `glbattlimit on [PERCENT]` | enable limit on the **gauge** scale (default 80, range 50–100) |
 | `glbattlimit on [PERCENT] gui` | enable limit on the **GUI** scale, converted automatically |
-| `glbattlimit off` | release the limit, resume normal charging |
+| `glbattlimit off` | release the limit, turn drain off, resume normal charging; exits 1 and keeps the cron failsafe if a cut input could not be reconnected |
+| `glbattlimit uninstall` | `off`, then remove the script, init script, state and the Mac app key (see [Uninstall](#uninstall)) |
 | `glbattlimit full` | lift the limit once, until the battery is truly full (gauge 100 % and charger done), then re-arm it automatically; a reboot, `on` or `off` cancels it |
 | `glbattlimit drain on\|off` | opt-in [drain mode](#drain-mode-opt-in): above the limit, run from the battery down to it instead of just holding the charge |
 | `glbattlimit status` | current state in both scales, plus voltage, current and charger state |
@@ -295,22 +296,35 @@ restore the factory state.
 ## Uninstall
 
 ```sh
-glbattlimit drain off; glbattlimit off && rm -f /usr/bin/glbattlimit /tmp/glbattlimit.pid /tmp/glbattlimit.limit; echo "glbattlimit removed"
+glbattlimit uninstall
 ```
 
-`drain off` removes the drain flag and its cron line, `off` stops the watcher,
-restores the factory CV value and removes `/etc/glbattlimit.conf` and the init
-script before the file is removed. No UCI
-section is ever created. If the file is deleted while a limit is still active,
-also run `pkill -f 'glbattlimit _watch'; rm -f /etc/glbattlimit.conf;
+`uninstall` runs `off` first (stops the watcher, reconnects a cut input, releases
+the gate, turns drain off and removes the cron failsafe). If `off` fails, for
+example because the input could not be reconnected or the battery is out of
+0..42 C, it says why, exits 1 and removes nothing. Otherwise it then removes the
+init script, `/etc/glbattlimit.*`, `/tmp/glbattlimit.*`, its lines in
+`/etc/sysupgrade.conf`, the Mac app's key (the `authorized_keys` line ending in
+` m7-manager`), `/usr/bin/glbattlimit-ssh` and finally `/usr/bin/glbattlimit`,
+and prints `uninstalled`. No UCI section is ever created.
+
+Older versions without `uninstall`: chain the steps with `&&` so nothing is
+removed if `off` fails:
+
+```sh
+glbattlimit drain off && glbattlimit off && rm -f /usr/bin/glbattlimit /tmp/glbattlimit.pid /tmp/glbattlimit.limit && echo "glbattlimit removed"
+```
+
+If the file was deleted while a limit is still active, also run
+`pkill -f 'glbattlimit _watch'; rm -f /etc/glbattlimit.conf;
 /etc/init.d/glbattlimit disable; rm -f /etc/init.d/glbattlimit`, then unplug
 and replug the charger once. Unplugging alone is not enough: the watcher keeps
 running and re-applies the limit on the next plug-in.
 
-If you used the Mac app, also remove its key and wrapper from the router:
+For the Mac app's key and wrapper on those older versions:
 
 ```sh
-sed -i '/ m7-manager$/d' /etc/dropbear/authorized_keys; rm -f /usr/bin/glbattlimit-ssh
+sed -i '/ m7-manager$/d' /etc/dropbear/authorized_keys && rm -f /usr/bin/glbattlimit-ssh
 ```
 
 To remove the app from the Mac, see [../README.md](../README.md#uninstall).

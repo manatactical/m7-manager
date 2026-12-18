@@ -9,6 +9,7 @@ wrap() { SSH_ORIGINAL_COMMAND=$1 sh "$root/wrap"; }
 
 expect "drain on output then status" "$(wrap 'drain on')" "ran: drain on
 ran: status"
+expect "uninstall: exec, no status" "$(wrap uninstall)" "ran: uninstall"
 expect "status only" "$(wrap status)" "ran: status"
 expect "rejected" "$(wrap 'on 100; reboot')" "ERROR: command not allowed"
 expect "rejected glob" "$(wrap 'on 5* gui')" "ERROR: command not allowed"

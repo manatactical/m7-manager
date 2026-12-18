@@ -7,6 +7,7 @@
 #   glbattlimit full           lift the limit until truly 100 % full, then re-arm
 #   glbattlimit drain on|off   opt-in: run from the battery down to the limit
 #   glbattlimit status         show current state
+#   glbattlimit uninstall      off, then remove everything this script installed
 #
 # The limit stays armed until `off`: unplugging the charger leaves the
 # chargers alone while running on battery, and the limit is re-applied (or
@@ -364,7 +365,7 @@ set_hiz() {
     [ "$(hiz_state)" = "$1" ] && return 0
     for w in $2; do
         case "$(hiz_state)" in 0|1) ;; *) return 1 ;; esac
-        echo "$w" > "$BUCK/hiz_mode" 2>/dev/null
+        echo "$w" 2>/dev/null > "$BUCK/hiz_mode"
         lw=$w
         t=$(( $(uptime_s) + 3 ))   # whole-second uptime: 2-3 s for a slow read-back
         while [ "$(hiz_state)" != "$1" ] && [ "$(uptime_s)" -lt "$t" ]; do nap; done
@@ -554,6 +555,15 @@ cron_install() {
     { grep -v "$CRONRE" "$CRONF" 2>/dev/null; echo "$CRONL"; } > "$CRONF.new"
     mv "$CRONF.new" "$CRONF"
     [ -n "$R" ] || { /etc/init.d/cron enable; /etc/init.d/cron restart; } >/dev/null 2>&1
+}
+
+# strip_lines FILE grep-args: drop the matching lines, keeping the file's mode/owner.
+strip_lines() {
+    f=$1; shift
+    [ -e "$f" ] || return 0
+    grep -v "$@" "$f" > "$f.new"
+    cat "$f.new" > "$f"
+    rm -f "$f.new"
 }
 
 crond_up() { pidof crond >/dev/null 2>&1; }
@@ -776,11 +786,21 @@ case "$1" in
         echo "Try again once it has cooled."
         exit 1
     fi
+    lm=$(cat "$LIMF" 2>/dev/null)
     stop_watcher
     rm -f "$FRESHF"
-    held && gate_off
-    rm -f "$CONF"
+    # stop_watcher could not reconnect a cut of ours: keep the cron failsafe (and
+    # the watcher that was running) and report, never leave it unwatched.
+    if [ -e "$HIZF" ] || [ -e "$HIZP" ]; then
+        [ -z "$lm" ] || start_watcher "$lm"
+        echo "ERROR: could not reconnect the charger input - the limit stays on and the cron failsafe keeps running."
+        echo "Try again; if it persists, unplug and replug the charger."
+        exit 1
+    fi
+    held && { gate_off || echo "WARNING: could not release the charger gate (see logread)."; }
+    rm -f "$CONF" "$DRAINF"
     remove_init
+    cron_remove   # nothing of ours is left to watch: the failsafe goes too
     echo "Charge limit off - normal charging."
     echo "Full charge current returns after the next unplug/plug cycle."
     ;;
@@ -898,6 +918,20 @@ case "$1" in
     esac
     ;;
 
+  uninstall)
+    # off first (its own lock): if it refuses (cut not reconnected, battery hot) nothing is removed
+    "$SELF" off || { echo "ERROR: not uninstalled - 'off' failed (see above), nothing was removed."; exit 1; }
+    cron_remove
+    remove_init
+    rm -f "$R"/etc/glbattlimit.*
+    rm -rf "$R"/tmp/glbattlimit.*
+    for f in "$SELF" "${CONF#$R}" "${DRAINF#$R}" "${HIZP#$R}" "${INITF#$R}"; do strip_lines "$SYSUPF" -xF "$f"; done
+    strip_lines "$R/etc/dropbear/authorized_keys" -e ' m7-manager$'
+    rm -f "$R/usr/bin/glbattlimit-ssh"
+    rm -f "$R/usr/bin/glbattlimit"   # last: the running script is already read
+    echo "uninstalled"
+    ;;
+
   _failsafe)
     failsafe
     ;;
@@ -915,6 +949,7 @@ case "$1" in
     echo "  glbattlimit full               lift the limit until 100 % full, then re-arm"
     echo "  glbattlimit drain on|off       above the limit, run from the battery down to it (opt-in)"
     echo "  glbattlimit status             show state"
+    echo "  glbattlimit uninstall          off, then remove the script, init script, key and all state"
     echo ""
     echo "  Gauge and GUI use different scales - see status output."
     exit 1
