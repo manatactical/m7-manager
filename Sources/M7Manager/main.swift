@@ -460,11 +460,11 @@ func parseSpeedTest(_ out: String) -> SpeedResult? {
     return r == SpeedResult() ? nil : r
 }
 
-/// The pinned host key in known_hosts text, in ssh's own format ("SHA256:…"), so it can be compared with `ssh-keygen -l`.
-func hostKeyFingerprint(_ knownHosts: String) -> String? {
+/// The key `host` has in known_hosts text, in ssh's own format ("SHA256:…"), so it can be compared with `ssh-keygen -l`.
+func hostKeyFingerprint(_ knownHosts: String, host: String) -> String? {
     for line in knownHosts.split(whereSeparator: \.isNewline) {
         let f = line.split(separator: " ")
-        guard f.count >= 3, let key = Data(base64Encoded: String(f[2])) else { continue }
+        guard f.count >= 3, f[0] == host, let key = Data(base64Encoded: String(f[2])) else { continue }
         return "SHA256:" + Data(SHA256.hash(data: key)).base64EncodedString().replacingOccurrences(of: "=", with: "")
     }
     return nil
@@ -486,8 +486,9 @@ func selfTest() -> Int32 {
     Buck vreg : 3900000 uV  (factory 4400000)
     """
     // Expected value from `ssh-keygen -l -f` on the same line.
-    check(hostKeyFingerprint("192.168.8.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPH7SZB/xgMirKEl2TA8MvxWbIVCHWsd6Ofl5BwcugnN\n")
-          == "SHA256:YdfQk1LAyrN73J0MWlwYwSWzTk43x14LUnpax/3jBZg" && hostKeyFingerprint("") == nil, "host key fingerprint")
+    let pinned = "192.168.8.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPH7SZB/xgMirKEl2TA8MvxWbIVCHWsd6Ofl5BwcugnN\n"
+    check(hostKeyFingerprint(pinned, host: "192.168.8.1") == "SHA256:YdfQk1LAyrN73J0MWlwYwSWzTk43x14LUnpax/3jBZg"
+          && hostKeyFingerprint(pinned, host: "10.0.0.1") == nil && hostKeyFingerprint("", host: "192.168.8.1") == nil, "host key fingerprint, looked up by host")
 
     let a = parseStatus(active)
     check(a.limit == "active (71 % gauge / ~80 % GUI, PID 26302)", "active limit")
@@ -652,7 +653,7 @@ func runSSH(_ args: [String], input: Data? = nil, env: [String: String] = [:], t
 /// Runs `ssh root@host <cmd>` with the app's restricted key. On failure `out` is the first line of the error text.
 func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     let r = await runSSH(["-F", "/dev/null", "-i", keyURL.path, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR",
-                          "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\"\(knownHostsURL.path)\"",
+                          "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=\"\(knownHostsURL.path)\"",
                           "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
                           "-o", "ControlMaster=no", "-o", "ControlPath=none", "root@\(host)"] + cmd)
     if r.status == 0 { return (true, r.out) }
@@ -833,10 +834,52 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         needsSetup = true
     }
 
-    func trustNewRouter() {
-        try? FileManager.default.removeItem(at: knownHostsURL)
+    /// Forgets only the entry of `host`; the next setup shows the new fingerprint for confirmation.
+    func trustNewRouter(host h: String) {
+        let k = Process()
+        k.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+        k.arguments = ["-q", "-R", h.trimmingCharacters(in: .whitespaces), "-f", knownHostsURL.path]
+        k.standardError = FileHandle.nullDevice
+        try? k.run()
+        k.waitUntilExit()
+        try? FileManager.default.removeItem(atPath: knownHostsURL.path + ".old")
         hostKeyChanged = false
         setupError = nil
+    }
+
+    /// The router's ed25519 host key line, fetched without sending any secret.
+    private func scanHostKey(_ h: String) async -> String? {
+        await withCheckedContinuation { cont in
+            let k = Process(), o = Pipe()
+            k.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keyscan")
+            k.arguments = ["-T", "5", "-t", "ed25519", h]
+            k.standardOutput = o
+            k.standardError = FileHandle.nullDevice
+            k.terminationHandler = { _ in
+                let text = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                cont.resume(returning: text.split(whereSeparator: \.isNewline).first { !$0.hasPrefix("#") }.map(String.init))
+            }
+            do { try k.run() } catch { cont.resume(returning: nil) }
+        }
+    }
+
+    /// First contact with a host: the user compares the fingerprint with the router's before the password is sent.
+    private func pinHostKey(_ h: String) async throws {
+        if (try? String(contentsOf: knownHostsURL, encoding: .utf8)).flatMap({ hostKeyFingerprint($0, host: h) }) != nil { return }
+        setupMessage = "Reading the router's identity..."
+        guard let line = await scanHostKey(h), let fp = hostKeyFingerprint(line, host: h) else {
+            throw GLError("Could not read the router's host key. Check the address and that the router is reachable.")
+        }
+        NSApp.activate(ignoringOtherApps: true)   // accessory app: the alert would open behind other windows
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = "Trust this router?"
+        a.informativeText = "\(h) identifies itself as\n\n\(fp)\n\nOnly continue if this is your router. The admin password is sent to it next."
+        a.addButton(withTitle: "Trust and Continue")
+        a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { throw GLError("Setup cancelled: the router's identity was not confirmed.") }
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try (line + "\n").write(to: knownHostsURL, atomically: true, encoding: .utf8)
     }
 
     /// One password-authenticated ssh session installs glbattlimit and a forced-command key; then a restricted `status` proves it works.
@@ -875,9 +918,10 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
             let payload = try setupPayload(glbattlimit: String(contentsOf: a, encoding: .utf8),
                                            wrapper: String(contentsOf: b, encoding: .utf8),
                                            pubkey: String(contentsOf: pubURL, encoding: .utf8))
+            try await pinHostKey(h)
             setupMessage = "Installing on the router..."
             let r = await runSSH(["-F", "/dev/null", "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password,keyboard-interactive",
-                                  "-o", "NumberOfPasswordPrompts=1", "-o", "LogLevel=ERROR", "-o", "StrictHostKeyChecking=accept-new",
+                                  "-o", "NumberOfPasswordPrompts=1", "-o", "LogLevel=ERROR", "-o", "StrictHostKeyChecking=yes",
                                   "-o", "UserKnownHostsFile=\"\(knownHostsURL.path)\"", "-o", "ConnectTimeout=5",
                                   "-o", "ControlMaster=no", "-o", "ControlPath=none", "root@\(h)", "sh", "-s"],
                                  input: Data(payload.utf8),
@@ -1083,7 +1127,7 @@ struct SetupForm: View {
                     .disabled(router.busy)
                 }
                 if router.hostKeyChanged {
-                    Button { router.trustNewRouter() } label: {
+                    Button { router.trustNewRouter(host: hostDraft) } label: {
                         Text("Trust new router").font(.system(size: 12)).padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
                     }
                     .buttonStyle(MenuBarButtonStyle(tint: .orange))
@@ -1347,7 +1391,7 @@ private struct RouterSettings: View {
                         Text("Fingerprint").font(.system(size: 12)).foregroundColor(.secondary)
                         Spacer()
                         // Public by design (the router sends it on every SSH connection); the "?" means no SSH connection has pinned it yet.
-                        Text((try? String(contentsOf: knownHostsURL, encoding: .utf8)).flatMap(hostKeyFingerprint) ?? "?")
+                        Text((try? String(contentsOf: knownHostsURL, encoding: .utf8)).flatMap { hostKeyFingerprint($0, host: router.host) } ?? "?")
                             .font(.system(size: 10, design: .monospaced)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                     }
                     Button { router.beginSetup() } label: {
