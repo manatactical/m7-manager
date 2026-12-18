@@ -285,11 +285,11 @@ watcher_pids() {
     # Filter on comm (script basename, kernel-truncated to 15 chars): comm is
     # NUL-free, unlike cmdline, which some BusyBox greps stop reading at the first NUL.
     nm=$(echo "${SELF##*/}" | cut -c1-15)
-    for f in $(grep -Fxl "$nm" /proc/[0-9]*/comm 2>/dev/null); do
-        p=${f#/proc/}
+    for f in $(grep -Fxl "$nm" "$R"/proc/[0-9]*/comm 2>/dev/null); do   # $R: tests build a fake /proc
+        p=${f#"$R"/proc/}
         p=${p%/comm}
         [ "$p" = "$$" ] && continue
-        cmd=$(tr '\000' ' ' 2>/dev/null < "/proc/$p/cmdline")   # 2> first: the process may be gone by now
+        cmd=$(tr '\000' ' ' 2>/dev/null < "$R/proc/$p/cmdline")   # 2> first: the process may be gone by now
         case "$cmd" in
           *"${SELF##*/} _watch "*) echo "$p" ;;   # any install path: the comm filter above already pins the name
         esac

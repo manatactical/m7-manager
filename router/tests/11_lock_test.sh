@@ -18,4 +18,16 @@ mkdir "$root/tmp/glbattlimit.lock"; echo $$ > "$root/tmp/glbattlimit.lock/pid"
 try; expect "live owner: busy" $? 1
 grep -q busy "$root/out" || { echo "FAIL: no busy message"; fail=1; }
 
+
+# _failsafe with the lock held by a live process: it waits (the 1 s retries, a fake
+# sleep here) then skips with rc 0 and touches nothing; cron retries next minute.
+printf '#!/bin/sh\necho . >> "$GL_LOG"\n' > "$root/bin/sleep"; chmod +x "$root/bin/sleep"
+: > "$GL_LOG"
+echo 1 > "$buck/hiz_mode"; echo "1 b" > "$root/etc/glbattlimit.hiz"   # a cut the failsafe would reconnect
+echo $$ > "$root/tmp/glbattlimit.lock/pid"
+run _failsafe > "$root/out"; expect "_failsafe, lock busy: rc" $? 0
+expect "_failsafe, lock busy: waited" "$(grep -c . "$GL_LOG")" 14
+expect "_failsafe, lock busy: cut untouched" "$(cat "$buck/hiz_mode")" 1
+expect "_failsafe, lock busy: silent" "$(cat "$root/out")" ""
+
 finish 11_lock_test
