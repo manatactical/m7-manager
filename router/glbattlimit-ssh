@@ -10,4 +10,5 @@ esac
 set -f
 set -- $SSH_ORIGINAL_COMMAND
 o=$("$G" "$@") || { echo "$o"; exit 1; }
+echo "$o"   # the command's own output (warnings, temperature refusals) before the status
 exec "$G" status
