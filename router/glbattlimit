@@ -107,7 +107,7 @@ gui2gauge() { echo $(( ($1 * 10000 + GUI_B + GUI_M / 2) / GUI_M )); }
 log() { logger -t glbattlimit "$*"; }
 
 need() {
-    for f in "$BAT/capacity" "$BAT/voltage_now" "$BAT/current_now" \
+    for f in "$BAT/capacity" "$BAT/voltage_now" "$BAT/current_now" "$BAT/temp" \
              "$CHG/online" "$PUMP/charge_en" "$BUCK/vreg"; do
         if [ ! -e "$f" ]; then
             echo "ERROR: $f missing - wrong model or firmware."
@@ -202,12 +202,12 @@ gate_off() {
 }
 
 # Battery temperature ($BAT/temp, tenths of C) is inside 0..42.0 C. Sets bt.
-# Unreadable or implausible (beyond +-150 C, e.g. a unit change) counts as ok:
-# never block charging on a bad reading, the stock daemon still guards.
+# Unreadable or implausible (beyond -20..80 C, e.g. a unit change or a dead
+# sensor) is NOT ok: charging is never restarted on a reading we cannot trust.
 temp_ok() {
     bt=$(cat "$BAT/temp" 2>/dev/null)
-    case "${bt#-}" in ''|*[!0-9]*|?????*) return 0 ;; esac
-    [ "${bt#-}" -gt 1500 ] || { [ "$bt" -ge 0 ] && [ "$bt" -le 420 ]; }
+    case "${bt#-}" in ''|*[!0-9]*|??????*) return 1 ;; esac
+    [ "$bt" -ge 0 ] && [ "$bt" -le 420 ]
 }
 
 # gate_off from the watcher: one log line per hot/cool change, not one per poll.
@@ -786,7 +786,7 @@ case "$1" in
     # Refuse rather than stop the watcher: with the gate held and nothing left
     # to retry the release, the charger would stay paused indefinitely.
     if held && ! temp_ok; then
-        echo "Battery temperature out of range (${bt%?}.${bt#${bt%?}} C): the limit stays on so charging is not restarted."
+        echo "Battery temperature out of range or unreadable (raw '$bt', tenths of C): the limit stays on so charging is not restarted."
         echo "Try again once it has cooled."
         exit 1
     fi
