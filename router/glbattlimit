@@ -403,14 +403,30 @@ plugged() {
     [ "$v" -ge "$HIZ_VBUS_MIN" ]
 }
 
-# Ownership of a cut: HIZF (tmp) or, after a reboot, HIZP (flash), which restores HIZF.
+boot_id() { cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
+
+# Ownership of a cut: HIZF (tmp) or, after a reboot, HIZP (flash), which restores
+# HIZF. HIZP reads "<cutting write> <boot_id>". One from another boot is stale
+# but unproven: the caller re-reads hiz_mode (it reconnects only a real cut).
 hiz_owned() {
     [ -e "$HIZF" ] && return 0
     [ -e "$HIZP" ] || return 1
-    cat "$HIZP" > "$HIZF" 2>/dev/null
+    hv=""; hbid=""
+    read hv hbid < "$HIZP"
+    echo "$hv" > "$HIZF"
+    [ "$hbid" = "$(boot_id)" ] || log "cut marker from an earlier boot - checking hiz_mode"
     return 0
 }
 hiz_forget() { rm -f "$HIZF" "$HIZP"; }
+
+# hiz_mode reads 0 now and still 3+ s later: a slow driver may land a cut late,
+# and a marker forgotten before that would orphan it.
+hiz_gone() {
+    [ "$(hiz_state)" = "0" ] || return 1
+    t=$(( $(uptime_s) + 4 ))   # whole-second uptime: 3-4 s
+    while [ "$(uptime_s)" -lt "$t" ]; do nap; done
+    [ "$(hiz_state)" = "0" ]
+}
 
 # The battery can carry the router: gauge above 20 % AND voltage at least VBAT_MIN
 # (a stuck gauge must not hold a cut). Unreadable counts as low. Sets c.
@@ -451,7 +467,7 @@ hiz_enter() {
     : > "$HIZF"   # own the cut before it can land, so a TERM/KILL in the middle still finds it
     if set_hiz 1 "0 1"; then
         echo "$hw" > "$HIZF"   # remember which write cut, see hiz_reconnect
-        echo "$hw" > "$HIZP"
+        echo "$hw $(boot_id)" > "$HIZP"
         dfail=""
         drained=1   # one cut per plug-in: a reconnect by anyone else must not start a cut/reconnect loop
         log "draining from $1 % to the limit $2 %"
@@ -474,6 +490,7 @@ hiz_enter() {
 # (GL's own full-battery HiZ) is never touched. $1 = reason, logged only when it acted.
 hiz_exit() {
     hiz_owned || return 0
+    if [ "$(hiz_state)" = "0" ] && hiz_gone; then hiz_forget; return 0; fi
     s=$(hiz_state)
     if hiz_reconnect; then
         hiz_forget
@@ -490,7 +507,8 @@ hiz_exit() {
 # input nobody is going to restore would drain the router until it dies.
 failsafe() {
     hiz_owned || return 0   # not ours (or never opted in): hands off
-    [ "$(hiz_state)" = "1" ] || { [ "$(hiz_state)" = "0" ] && hiz_forget; return 0; }
+    if [ "$(hiz_state)" = "0" ] && hiz_gone; then hiz_forget; return 0; fi
+    [ "$(hiz_state)" = "1" ] || return 0
     cap_num
     vlow=""
     case "$(cat "$BAT/voltage_now" 2>/dev/null)" in ''|*[!0-9]*) vlow=1 ;; *) [ "$(vnow_mv)" -lt "$VBAT_MIN" ] && vlow=1 ;; esac
