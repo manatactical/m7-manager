@@ -1099,6 +1099,18 @@ struct VisualEffectView: NSViewRepresentable {
     }
 }
 
+/// Modal confirmation; the first button is the destructive-looking default action.
+@MainActor func confirm(_ title: String, _ text: String, button: String) -> Bool {
+    NSApp.activate(ignoringOtherApps: true)   // accessory app: the alert would open behind other windows
+    let a = NSAlert()
+    a.alertStyle = .warning
+    a.messageText = title
+    a.informativeText = text
+    a.addButton(withTitle: button)
+    a.addButton(withTitle: "Cancel")
+    return a.runModal() == .alertFirstButtonReturn
+}
+
 /// Router setup form, shared by the first-run popover and Settings -> Router.
 struct SetupForm: View {
     @ObservedObject var router: Router
@@ -1405,7 +1417,14 @@ private struct RouterSettings: View {
                         title: "Drain to the limit when plugged in",
                         isOn: Binding(
                             get: { router.status?.drainOn ?? false },
-                            set: { on in Task { await router.run(["drain", on ? "on" : "off"]) } }),
+                            set: { on in
+                                guard !on || confirm("Turn drain mode on?", """
+                                    While plugged in above the limit, the router is cut off from the charger and runs only from its battery until it drops to the limit. A power bank connected to it may switch off.
+
+                                    The router reconnects the charger by itself at 20 % / 3600 mV, or when it is unplugged.
+                                    """, button: "Turn On") else { return }
+                                Task { await router.run(["drain", on ? "on" : "off"]) }
+                            }),
                         note: "Above the limit, the router runs on its battery until it's down to the limit, instead of holding the higher charge.")
                         .disabled(router.busy || router.status == nil)
                     if let e = router.error {
