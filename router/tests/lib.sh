@@ -1,12 +1,13 @@
 # Shared harness for the router tests; source it from a test file:
 #   . "$(dirname "$0")/lib.sh"
 # Everything runs against a fake sysfs under $root (GLBATTLIMIT_ROOT); nothing
-# touches a real router. Run all tests with: sh router/tests/run.sh [dash|sh]
+# touches a real router. Run all tests with: sh router/tests/run.sh [dash|sh|"busybox sh"]
 here=$(cd "$(dirname "$0")" && pwd)
 SCRIPT=$here/../glbattlimit
 root=$(mktemp -d)
 trap 'rm -rf "$root"' 0
 fail=0
+SH=${GL_SH:-sh}   # the shell under test (run.sh sets GL_SH), also for the script and wrapper themselves
 
 bat=$root/sys/class/power_supply/cw221X-bat
 chg=$root/sys/class/power_supply/charger
@@ -48,7 +49,7 @@ load() {
 }
 
 # Run the real script (the verb dispatch) against the fake tree.
-run() { GLBATTLIMIT_ROOT=$root sh "$SCRIPT" "$@"; }
+run() { GLBATTLIMIT_ROOT=$root $SH "$SCRIPT" "$@"; }
 
 # expect <what> <got> <want>
 expect() { [ "$2" = "$3" ] || { echo "FAIL: $1 (got '$2', want '$3')"; fail=1; }; }

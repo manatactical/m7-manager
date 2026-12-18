@@ -1,0 +1,24 @@
+name: test
+on: [push, pull_request]
+
+jobs:
+  router:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y busybox dash
+      - name: Syntax
+        run: |
+          for f in router/glbattlimit router/glbattlimit-ssh; do
+            dash -n "$f"
+            busybox sh -n "$f"
+          done
+      - run: sh router/tests/run.sh dash
+      - run: sh router/tests/run.sh "busybox sh"
+
+  app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift build
+      - run: .build/debug/M7Manager --selftest

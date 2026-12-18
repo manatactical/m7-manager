@@ -8,7 +8,7 @@ cp "$SCRIPT" "$root/usr/bin/glbattlimit"; cp "$here/../glbattlimit-ssh" "$root/u
 G=$(readlink -f "$root/usr/bin/glbattlimit")   # what the script sees as SELF
 mkdir -p "$root/etc/init.d" "$root/etc/crontabs" "$root/etc/dropbear"
 printf '#!/bin/sh\nexit 0\n' > "$root/etc/init.d/glbattlimit"; chmod +x "$root/etc/init.d/glbattlimit"
-run() { GLBATTLIMIT_ROOT=$root sh "$G" "$@"; }
+run() { GLBATTLIMIT_ROOT=$root $SH "$G" "$@"; }
 setup() {
     echo 80 > "$root/etc/glbattlimit.conf"; : > "$root/etc/glbattlimit.drain"
     printf '%s\n' '* * * * * /sbin/other' "* * * * * $G _failsafe" > "$root/etc/crontabs/root"

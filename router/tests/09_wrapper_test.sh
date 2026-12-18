@@ -5,7 +5,7 @@
 # Fake glbattlimit that echoes its arguments, in place of /usr/bin/glbattlimit.
 printf '#!/bin/sh\necho "ran: $*"\n' > "$root/fake"; chmod +x "$root/fake"
 sed "s#^G=.*#G=$root/fake#" "$here/../glbattlimit-ssh" > "$root/wrap"
-wrap() { SSH_ORIGINAL_COMMAND=$1 sh "$root/wrap"; }
+wrap() { SSH_ORIGINAL_COMMAND=$1 $SH "$root/wrap"; }
 
 expect "drain on output then status" "$(wrap 'drain on')" "ran: drain on
 ran: status"

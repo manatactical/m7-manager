@@ -5,7 +5,7 @@
 
 # SELF with a shell metacharacter would land in root's crontab: refused.
 mkdir "$root/a;b"; cp "$SCRIPT" "$root/a;b/glbattlimit"
-out=$(GLBATTLIMIT_ROOT=$root sh "$root/a;b/glbattlimit" status 2>&1); rc=$?
+out=$(GLBATTLIMIT_ROOT=$root $SH "$root/a;b/glbattlimit" status 2>&1); rc=$?
 expect "unsafe SELF: rc" "$rc" 1
 case "$out" in *"unsafe script path"*) ;; *) echo "FAIL: no message: $out"; fail=1 ;; esac
 
