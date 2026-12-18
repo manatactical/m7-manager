@@ -133,6 +133,7 @@ logs it.
 | `glbattlimit off` | release the limit, turn drain off, resume normal charging; exits 1 and keeps the cron failsafe if a cut input could not be reconnected |
 | `glbattlimit uninstall` | `off`, then remove the script, init script, state and the Mac app key (see [Uninstall](#uninstall)) |
 | `glbattlimit full` | lift the limit once, until the battery is truly full (gauge 100 % and charger done), then re-arm it automatically; a reboot, `on` or `off` cancels it |
+| `glbattlimit full off` | cancel a running `full` and go back to the configured limit |
 | `glbattlimit drain on\|off` | opt-in [drain mode](#drain-mode-opt-in): above the limit, run from the battery down to it instead of just holding the charge |
 | `glbattlimit status` | current state in both scales, plus voltage, current and charger state |
 

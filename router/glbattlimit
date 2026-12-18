@@ -5,6 +5,7 @@
 #   glbattlimit on [PERCENT]   enable limit (default 80)
 #   glbattlimit off            disable limit, normal charging
 #   glbattlimit full           lift the limit until truly 100 % full, then re-arm
+#   glbattlimit full off       cancel that and go back to the configured limit
 #   glbattlimit drain on|off   opt-in: run from the battery down to the limit
 #   glbattlimit status         show current state
 #   glbattlimit uninstall      off, then remove everything this script installed
@@ -828,7 +829,14 @@ case "$1" in
 
   full)
     need
+    case "$2" in ''|off) ;; *) echo "Usage: glbattlimit full [off]"; exit 1 ;; esac
     acquire_lock || exit 1
+    if [ "$2" = "off" ]; then
+        # The watcher notices the missing flag on its next poll and applies the configured limit again.
+        rm -f "$FULLF"
+        echo "Full charge cancelled: the configured limit applies again."
+        exit 0
+    fi
     # Needs a live watcher: it releases the gate and re-arms the limit; the CLI
     # must not touch the chargers (that would race the watcher's own writes).
     if ! watcher_alive; then
@@ -969,6 +977,7 @@ case "$1" in
     echo "  glbattlimit on [PERCENT] gui   enable limit, GUI scale (converted)"
     echo "  glbattlimit off                disable limit"
     echo "  glbattlimit full               lift the limit until 100 % full, then re-arm"
+    echo "  glbattlimit full off           cancel it, back to the configured limit"
     echo "  glbattlimit drain on|off       above the limit, run from the battery down to it (opt-in)"
     echo "  glbattlimit status             show state"
     echo "  glbattlimit uninstall          off, then remove the script, init script, key and all state"

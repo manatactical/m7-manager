@@ -5,7 +5,7 @@ G=/usr/bin/glbattlimit
 case "$SSH_ORIGINAL_COMMAND" in
     status) exec "$G" status ;;
     uninstall) exec "$G" uninstall ;;   # removes this wrapper too: no status afterwards
-    off|full|"drain on"|"drain off"|"on 100 gui"|"on "[5-9][0-9]" gui") ;;
+    off|full|"full off"|"drain on"|"drain off"|"on 100 gui"|"on "[5-9][0-9]" gui") ;;
     *) echo "ERROR: command not allowed"; exit 1 ;;
 esac
 set -f
