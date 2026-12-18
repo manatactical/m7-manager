@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import Network
 import CryptoKit
 import Security
 import os
@@ -211,6 +212,8 @@ func setupPayload(glbattlimit: String, wrapper: String, pubkey: String) throws -
     let main = try body(glbattlimit), ssh = try body(wrapper)
     return #"""
     set -e
+    # One function, called last: a truncated transfer is a syntax error and runs nothing. Heredocs stay unindented.
+    main() {
     D=/usr/bin
     K=/etc/dropbear/authorized_keys
     trap 'rm -f $D/glbattlimit.new $D/glbattlimit-ssh.new $K.new' EXIT
@@ -226,9 +229,9 @@ func setupPayload(glbattlimit: String, wrapper: String, pubkey: String) throws -
     c=
     if ! cmp -s $D/glbattlimit.new $D/glbattlimit; then mv $D/glbattlimit.new $D/glbattlimit; c=1; fi
     # mv gives the running watcher its old inode; `on` with the saved gauge value then stops it and restarts with the new script.
-    # Also re-arm an armed limit with no live watcher, so a retry heals a previous setup whose `on` failed.
+    # Also re-arm an armed limit with no live watcher (the script's own check, not a recyclable PID), so a retry heals a previous setup whose `on` failed.
     # Never run `off` first: it deletes the conf, and a failed `on` would lose the limit for good.
-    if [ -n "$a" ] && { [ -n "$c" ] || ! kill -0 "$(cat /tmp/glbattlimit.pid 2>/dev/null)" 2>/dev/null; }; then
+    if [ -n "$a" ] && { [ -n "$c" ] || $D/glbattlimit status </dev/null 2>/dev/null | grep -q 'watcher not running'; }; then
         $D/glbattlimit on "$a" </dev/null
     fi
     mv $D/glbattlimit-ssh.new $D/glbattlimit-ssh
@@ -240,9 +243,18 @@ func setupPayload(glbattlimit: String, wrapper: String, pubkey: String) throws -
     chmod 600 $K.new
     mv $K.new $K
     echo M7_SETUP_OK
+    }
+    main
 
     """#
 }
+
+/// A redirect would carry the login hash to another host; the router never redirects /rpc.
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+let rpcSession = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
 
 /// GL.iNet JSON-RPC client; the session id is cached and renewed only when the router reports it expired.
 actor GL {
@@ -261,7 +273,7 @@ actor GL {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let (data, _) = try await rpcSession.data(for: req)
         guard let o = (try JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw GLError("Bad reply") }
         if let e = o["error"] as? [String: Any] {
             throw GLError(e["message"] as? String ?? "RPC error", sessionExpired: e["code"] as? Int == -32000)
@@ -321,6 +333,9 @@ actor GL {
     }
 
     func resetBackoff() { loginFailure = nil }
+
+    /// The network changed: the next call must prove the router again (verifyRouter) and log in anew.
+    func dropSession() { sid = nil }
 
     func cellInfo() async throws -> Data {
         try JSONSerialization.data(withJSONObject: try await call("modem", "get_cell_info", ["bus": "cpu"]))
@@ -460,11 +475,11 @@ func parseSpeedTest(_ out: String) -> SpeedResult? {
     return r == SpeedResult() ? nil : r
 }
 
-/// The pinned host key in known_hosts text, in ssh's own format ("SHA256:…"), so it can be compared with `ssh-keygen -l`.
-func hostKeyFingerprint(_ knownHosts: String) -> String? {
+/// The key `host` has in known_hosts text, in ssh's own format ("SHA256:…"), so it can be compared with `ssh-keygen -l`.
+func hostKeyFingerprint(_ knownHosts: String, host: String) -> String? {
     for line in knownHosts.split(whereSeparator: \.isNewline) {
         let f = line.split(separator: " ")
-        guard f.count >= 3, let key = Data(base64Encoded: String(f[2])) else { continue }
+        guard f.count >= 3, f[0] == host, let key = Data(base64Encoded: String(f[2])) else { continue }
         return "SHA256:" + Data(SHA256.hash(data: key)).base64EncodedString().replacingOccurrences(of: "=", with: "")
     }
     return nil
@@ -486,8 +501,9 @@ func selfTest() -> Int32 {
     Buck vreg : 3900000 uV  (factory 4400000)
     """
     // Expected value from `ssh-keygen -l -f` on the same line.
-    check(hostKeyFingerprint("192.168.8.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPH7SZB/xgMirKEl2TA8MvxWbIVCHWsd6Ofl5BwcugnN\n")
-          == "SHA256:YdfQk1LAyrN73J0MWlwYwSWzTk43x14LUnpax/3jBZg" && hostKeyFingerprint("") == nil, "host key fingerprint")
+    let pinned = "192.168.8.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPH7SZB/xgMirKEl2TA8MvxWbIVCHWsd6Ofl5BwcugnN\n"
+    check(hostKeyFingerprint(pinned, host: "192.168.8.1") == "SHA256:YdfQk1LAyrN73J0MWlwYwSWzTk43x14LUnpax/3jBZg"
+          && hostKeyFingerprint(pinned, host: "10.0.0.1") == nil && hostKeyFingerprint("", host: "192.168.8.1") == nil, "host key fingerprint, looked up by host")
 
     let a = parseStatus(active)
     check(a.limit == "active (71 % gauge / ~80 % GUI, PID 26302)", "active limit")
@@ -568,7 +584,7 @@ func selfTest() -> Int32 {
     check(!["-oProxyCommand=x", "a b", "a;b", "fe80::1", ""].contains(where: validHost), "host: option injection and junk rejected")
     let pub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDummyKey0123456789 m7-manager"
     let payload = try? setupPayload(glbattlimit: "#!/bin/sh\necho a", wrapper: "#!/bin/sh\necho b\n", pubkey: pub + "\n")
-    check(payload?.contains(forcedCommand + " " + pub) == true && payload?.hasSuffix("echo M7_SETUP_OK\n") == true
+    check(payload?.contains(forcedCommand + " " + pub) == true && payload?.hasSuffix("echo M7_SETUP_OK\n}\nmain\n") == true
           && payload?.contains("|| r=$?; [ \"$r\" -le 1 ]") == true
           && payload?.contains("glbattlimit off") == false && payload?.contains(#"glbattlimit on "$a" </dev/null"#) == true, "payload: restricted key line, grep status check, OK marker")
     check((try? setupPayload(glbattlimit: "x\n\(heredocEnd)\ny", wrapper: "y", pubkey: pub)) == nil
@@ -652,7 +668,7 @@ func runSSH(_ args: [String], input: Data? = nil, env: [String: String] = [:], t
 /// Runs `ssh root@host <cmd>` with the app's restricted key. On failure `out` is the first line of the error text.
 func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     let r = await runSSH(["-F", "/dev/null", "-i", keyURL.path, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR",
-                          "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\"\(knownHostsURL.path)\"",
+                          "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=\"\(knownHostsURL.path)\"",
                           "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
                           "-o", "ControlMaster=no", "-o", "ControlPath=none", "root@\(host)"] + cmd)
     if r.status == 0 { return (true, r.out) }
@@ -694,6 +710,7 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     private var lastTraffic = Date.distantPast
     private var refreshing = false
     private var apiAnswered = true
+    private let pathMonitor = NWPathMonitor()
     /// The popover is open. get_list (live speed, top devices) is polled only then; the first sample after opening has no stale predecessor.
     var panelVisible = false {
         didSet {
@@ -721,6 +738,8 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         let saved = UserDefaults.standard.string(forKey: "routerHost") ?? ""
         host = validHost(saved) ? saved : "192.168.8.1"
         gl = GL(host: host)
+        pathMonitor.pathUpdateHandler = { [weak self] _ in Task { @MainActor in await self?.gl.dropSession() } }
+        pathMonitor.start(queue: .global())
         // SSH `status` runs only at launch, when the popover opens and after on/off; the API covers live data.
         Task { await run(["status"]) }
         // Independent of `busy`: API polling never waits on, or reports into, the SSH path.
@@ -827,16 +846,74 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         }
     }
 
+    /// Runs the wrapper's `uninstall`; only its `uninstalled` answer lets the Mac forget the key and the pinned host.
+    func removeFromRouter() async {
+        guard !busy, !needsSetup else { return }
+        busy = true
+        defer { busy = false }
+        let r = await ssh(host, ["uninstall"])
+        guard r.ok, r.out.contains("uninstalled") else {
+            error = r.ok ? r.out.split(whereSeparator: \.isNewline).first.map(String.init) ?? "The router did not confirm the removal." : r.out
+            return
+        }
+        for u in [keyURL, pubURL, knownHostsURL] { try? FileManager.default.removeItem(at: u) }
+        status = nil
+        error = nil
+        needsSetup = true
+    }
+
     func beginSetup() {
         setupError = nil
         setupMessage = nil
         needsSetup = true
     }
 
-    func trustNewRouter() {
-        try? FileManager.default.removeItem(at: knownHostsURL)
+    /// Forgets only the entry of `host`; the next setup shows the new fingerprint for confirmation.
+    func trustNewRouter(host h: String) {
+        let k = Process()
+        k.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+        k.arguments = ["-q", "-R", h.trimmingCharacters(in: .whitespaces), "-f", knownHostsURL.path]
+        k.standardError = FileHandle.nullDevice
+        try? k.run()
+        k.waitUntilExit()
+        try? FileManager.default.removeItem(atPath: knownHostsURL.path + ".old")
         hostKeyChanged = false
         setupError = nil
+    }
+
+    /// The router's ed25519 host key line, fetched without sending any secret.
+    private func scanHostKey(_ h: String) async -> String? {
+        await withCheckedContinuation { cont in
+            let k = Process(), o = Pipe()
+            k.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keyscan")
+            k.arguments = ["-T", "5", "-t", "ed25519", h]
+            k.standardOutput = o
+            k.standardError = FileHandle.nullDevice
+            k.terminationHandler = { _ in
+                let text = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                cont.resume(returning: text.split(whereSeparator: \.isNewline).first { !$0.hasPrefix("#") }.map(String.init))
+            }
+            do { try k.run() } catch { cont.resume(returning: nil) }
+        }
+    }
+
+    /// First contact with a host: the user compares the fingerprint with the router's before the password is sent.
+    private func pinHostKey(_ h: String) async throws {
+        if (try? String(contentsOf: knownHostsURL, encoding: .utf8)).flatMap({ hostKeyFingerprint($0, host: h) }) != nil { return }
+        setupMessage = "Reading the router's identity..."
+        guard let line = await scanHostKey(h), let fp = hostKeyFingerprint(line, host: h) else {
+            throw GLError("Could not read the router's host key. Check the address and that the router is reachable.")
+        }
+        NSApp.activate(ignoringOtherApps: true)   // accessory app: the alert would open behind other windows
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = "Trust this router?"
+        a.informativeText = "\(h) identifies itself as\n\n\(fp)\n\nOnly continue if this is your router. The admin password is sent to it next."
+        a.addButton(withTitle: "Trust and Continue")
+        a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { throw GLError("Setup cancelled: the router's identity was not confirmed.") }
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try (line + "\n").write(to: knownHostsURL, atomically: true, encoding: .utf8)
     }
 
     /// One password-authenticated ssh session installs glbattlimit and a forced-command key; then a restricted `status` proves it works.
@@ -868,6 +945,12 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
                 guard k.terminationStatus == 0 else { throw GLError("Could not create the SSH key.") }
                 generated = true
             }
+            // The key is a credential: keep it out of Time Machine and other backups.
+            for var u in [appDir, keyURL] {
+                var v = URLResourceValues()
+                v.isExcludedFromBackup = true
+                try? u.setResourceValues(v)
+            }
             guard let a = Bundle.main.url(forResource: "glbattlimit", withExtension: nil),
                   let b = Bundle.main.url(forResource: "glbattlimit-ssh", withExtension: nil) else {
                 throw GLError("The app is missing its bundled router scripts. Download the app again.")
@@ -875,9 +958,10 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
             let payload = try setupPayload(glbattlimit: String(contentsOf: a, encoding: .utf8),
                                            wrapper: String(contentsOf: b, encoding: .utf8),
                                            pubkey: String(contentsOf: pubURL, encoding: .utf8))
+            try await pinHostKey(h)
             setupMessage = "Installing on the router..."
             let r = await runSSH(["-F", "/dev/null", "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password,keyboard-interactive",
-                                  "-o", "NumberOfPasswordPrompts=1", "-o", "LogLevel=ERROR", "-o", "StrictHostKeyChecking=accept-new",
+                                  "-o", "NumberOfPasswordPrompts=1", "-o", "LogLevel=ERROR", "-o", "StrictHostKeyChecking=yes",
                                   "-o", "UserKnownHostsFile=\"\(knownHostsURL.path)\"", "-o", "ConnectTimeout=5",
                                   "-o", "ControlMaster=no", "-o", "ControlPath=none", "root@\(h)", "sh", "-s"],
                                  input: Data(payload.utf8),
@@ -906,7 +990,7 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
                 try? fm.removeItem(at: pubURL)
                 throw GLError("The router did not enforce the key restriction; the key was removed from this Mac.")
             }
-            if !u.out.contains("command not allowed") { generated = false; throw GLError(u.out) }   // connection problem: the key is fine, keep it
+            if !u.out.contains("command not allowed") { throw GLError(u.out) }   // connection problem: the key is fine, keep it
             UserDefaults.standard.set(h, forKey: "routerHost")
             host = h
             gl = GL(host: h)   // a new actor clears the login backoff left by failed pre-setup polls; the 5 s poll logs in next
@@ -917,7 +1001,7 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
             if savedNew && !installed {
                 if let previous { try? savePassword(previous) } else { SecItemDelete(passwordID as CFDictionary) }
             }
-            if generated { try? fm.removeItem(at: keyURL); try? fm.removeItem(at: pubURL) }   // no half-installed key
+            if generated && !installed { try? fm.removeItem(at: keyURL); try? fm.removeItem(at: pubURL) }   // no half-installed key
             setupError = error.localizedDescription
         }
     }
@@ -1055,6 +1139,18 @@ struct VisualEffectView: NSViewRepresentable {
     }
 }
 
+/// Modal confirmation; the first button is the destructive-looking default action.
+@MainActor func confirm(_ title: String, _ text: String, button: String) -> Bool {
+    NSApp.activate(ignoringOtherApps: true)   // accessory app: the alert would open behind other windows
+    let a = NSAlert()
+    a.alertStyle = .warning
+    a.messageText = title
+    a.informativeText = text
+    a.addButton(withTitle: button)
+    a.addButton(withTitle: "Cancel")
+    return a.runModal() == .alertFirstButtonReturn
+}
+
 /// Router setup form, shared by the first-run popover and Settings -> Router.
 struct SetupForm: View {
     @ObservedObject var router: Router
@@ -1083,7 +1179,7 @@ struct SetupForm: View {
                     .disabled(router.busy)
                 }
                 if router.hostKeyChanged {
-                    Button { router.trustNewRouter() } label: {
+                    Button { router.trustNewRouter(host: hostDraft) } label: {
                         Text("Trust new router").font(.system(size: 12)).padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
                     }
                     .buttonStyle(MenuBarButtonStyle(tint: .orange))
@@ -1347,7 +1443,7 @@ private struct RouterSettings: View {
                         Text("Fingerprint").font(.system(size: 12)).foregroundColor(.secondary)
                         Spacer()
                         // Public by design (the router sends it on every SSH connection); the "?" means no SSH connection has pinned it yet.
-                        Text((try? String(contentsOf: knownHostsURL, encoding: .utf8)).flatMap(hostKeyFingerprint) ?? "?")
+                        Text((try? String(contentsOf: knownHostsURL, encoding: .utf8)).flatMap { hostKeyFingerprint($0, host: router.host) } ?? "?")
                             .font(.system(size: 10, design: .monospaced)).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                     }
                     Button { router.beginSetup() } label: {
@@ -1355,13 +1451,29 @@ private struct RouterSettings: View {
                             .padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
                     }
                     .buttonStyle(MenuBarButtonStyle(tint: .white))
+                    Button {
+                        guard confirm("Remove from the router?", "Releases any charge limit and deletes the script and this Mac's key from the router. The router charges normally again, and this Mac forgets it.", button: "Remove") else { return }
+                        Task { await router.removeFromRouter() }
+                    } label: {
+                        Text("Remove from router…").font(.system(size: 12))
+                            .padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
+                    }
+                    .buttonStyle(MenuBarButtonStyle(tint: .orange))
+                    .disabled(router.busy)
                 }
                 SettingsSection(title: "Battery", footer: "Off by default. Needs the router script from this version: run setup again if the switch has no effect.") {
                     SettingsToggle(
                         title: "Drain to the limit when plugged in",
                         isOn: Binding(
                             get: { router.status?.drainOn ?? false },
-                            set: { on in Task { await router.run(["drain", on ? "on" : "off"]) } }),
+                            set: { on in
+                                guard !on || confirm("Turn drain mode on?", """
+                                    While plugged in above the limit, the router is cut off from the charger and runs only from its battery until it drops to the limit. A power bank connected to it may switch off.
+
+                                    The router reconnects the charger by itself at 20 % / 3600 mV, or when it is unplugged.
+                                    """, button: "Turn On") else { return }
+                                Task { await router.run(["drain", on ? "on" : "off"]) }
+                            }),
                         note: "Above the limit, the router runs on its battery until it's down to the limit, instead of holding the higher charge.")
                         .disabled(router.busy || router.status == nil)
                     if let e = router.error {
@@ -1645,11 +1757,7 @@ struct MenuView: View {
                 }
                 .buttonStyle(MenuBarButtonStyle(tint: noLimit ? .white : .secondary))
                 .background(RoundedRectangle(cornerRadius: 4).fill(Color.accentColor.opacity(noLimit ? 0.2 : 0)))
-                Button {
-                    // Re-arming the same limit stops the full charge (the router drops its full-charge flag on re-arm).
-                    let cmd = full ? router.status?.limitGUI.map { ["on", "\($0)", "gui"] } : ["full"]
-                    if let cmd { Task { await router.run(cmd) } }
-                } label: {
+                Button { Task { await router.run(full ? ["full", "off"] : ["full"]) } } label: {
                     Group {
                         if full { FullChargeActive() } else { Label("Full charge", systemImage: "battery.100.bolt") }
                     }
