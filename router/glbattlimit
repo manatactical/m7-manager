@@ -26,8 +26,8 @@
 # own firmware is never touched. Safety nets for a cut that is never undone: the
 # watcher's TERM trap, a per-minute cron _failsafe and the boot-time resume.
 #
-# Both writes are restrictive only (vreg << bat_ovp_uv = 4.4 V).
-# Overcharging is impossible; on any failure the device just charges normally.
+# Every vreg write is range-checked (3.5..4.4 V) and read back (see set_vreg).
+# On any doubt nothing is written and the device charges as the vendor set it.
 #
 # https://github.com/ChiliApple/mudi7-battery-limit
 #
@@ -45,6 +45,8 @@ BUCK=$R/sys/class/power_supply/charger/device/sgm41542s
 
 VREG_NORMAL=4400000       # factory constant-voltage target (uV)
 VREG_FLOOR=3900000        # lowest value used for gating (uV)
+VREG_MIN=3500000          # SGM41542S VREG range 3.5..4.77 V: never write below,
+VREG_MAX=4770000          # and a current value above 4.77 V is not uV (see set_vreg)
 VREG_MARGIN=150           # mV below current terminal voltage
 DEF_LIMIT=80
 POLL=15                   # seconds between checks while on USB-C power
@@ -113,18 +115,55 @@ cap()     { cat "$BAT/capacity"; }
 vnow_mv() { echo $(( $(cat "$BAT/voltage_now") / 1000 )); }
 online()  { cat "$CHG/online"; }
 
+vreg_now() { cat "$BUCK/vreg" 2>/dev/null; }
+
+# Every vreg write goes through here: only 3.5..4.4 V is ever written, and only
+# while the current value reads like uV (a driver in mV would take 3900000 as a
+# huge value and clamp to its 4.77 V maximum). The cell has no other guard (OVP
+# is 104 % of vreg), so a read-back above 4.4 V writes the floor. Any refusal
+# stops gating (vstop): when in doubt, leave charging to the vendor defaults.
+# Returns 1 = nothing written, 2 = floor written.
+set_vreg() {
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    vc=$(vreg_now)
+    case "$vc" in ''|*[!0-9]*) vc=0 ;; esac
+    if [ "$1" -lt "$VREG_MIN" ] || [ "$1" -gt "$VREG_NORMAL" ] || [ "$vc" -lt "$VREG_MIN" ] || [ "$vc" -gt "$VREG_MAX" ]; then
+        [ -n "$vstop" ] || log "vreg write $1 refused (current value '$vc' not uV, or target out of range) - gating stopped"
+        vstop=1
+        return 1
+    fi
+    [ "$vc" = "$1" ] && return 0
+    echo "$1" > "$BUCK/vreg" 2>/dev/null
+    vc=$(vreg_now)
+    case "$vc" in ''|*[!0-9]*) vc=0 ;; esac
+    if [ "$vc" -gt "$VREG_NORMAL" ]; then
+        echo "$VREG_FLOOR" > "$BUCK/vreg" 2>/dev/null
+        log "vreg reads $vc uV after a write - floor written, gating stopped"
+        vstop=1
+        return 2
+    fi
+    return 0
+}
+
+# Returns 1 when the vreg write was refused or failed: the chargers are then not touched.
 gate_on() {
+    [ -z "$vstop" ] || return 1
     t=$(( $(vnow_mv) - VREG_MARGIN ))
     t=$(( t * 1000 ))
     [ "$t" -lt "$VREG_FLOOR" ] && t=$VREG_FLOOR
     # An impossible voltage reading must never raise vreg: the floor is the safe choice.
     [ "$t" -gt "$VREG_NORMAL" ] && t=$VREG_FLOOR
+    new=""; held || new=1
     : > "$GATEF"
+    set_vreg "$t"; rc=$?
+    if [ "$rc" != 0 ]; then
+        [ "$rc" = 1 ] && [ -n "$new" ] && rm -f "$GATEF"   # nothing was written
+        return 1
+    fi
     echo 0 > "$PUMP/charge_en" 2>/dev/null
     # vreg alone does not stop the buck: quec_battery re-enables it at a
     # recharge threshold near 4.04 V. Its own charge_en switch is what blocks it.
     echo 0 > "$BUCK/charge_en" 2>/dev/null
-    echo "$t" > "$BUCK/vreg" 2>/dev/null
 }
 
 # Restore the buck (charge_en and vreg). Do NOT write charge_en=2 to the pump
@@ -138,12 +177,12 @@ gate_on() {
 # restart charging on a hot (or frozen) battery. The watcher retries each poll.
 gate_off() {
     if ! temp_ok; then
-        echo "$VREG_NORMAL" > "$BUCK/vreg" 2>/dev/null
+        set_vreg "$VREG_NORMAL"
         return 1
     fi
     [ "$(cat "$PUMP/charge_en" 2>/dev/null)" = "0" ] &&
         echo 1 > "$BUCK/charge_en" 2>/dev/null
-    echo "$VREG_NORMAL" > "$BUCK/vreg" 2>/dev/null
+    set_vreg "$VREG_NORMAL" || return 1
     rm -f "$GATEF"
 }
 
@@ -497,6 +536,7 @@ watch_loop() {
     waiting=""
     hot=""                        # set while release_gate is refused by the temperature check
     dfail=""                      # set while the drain cut keeps failing (log once)
+    vstop=""                      # set by set_vreg when a write was refused: no more gating
     # A reconnect by stop_watcher/TERM was a plug event: start as a fresh plug-in, no immediate re-cut.
     [ -e "$FRESHF" ] && { rm -f "$FRESHF"; since=$(uptime_s); drained=1; }
     [ -e "$DRAINF" ] && cron_install   # idempotent; heals a crontab rewritten since
@@ -568,10 +608,11 @@ watch_loop() {
             wexit "capacity unreadable"
             held && release_gate   # as before: on any failure the device just charges normally
         elif [ "$c" -ge "$lim" ]; then
-            gate_on
+            gate_on; gok=$?
             hot=""
             # Gate first: the input comes back with charging already blocked.
-            if [ ! -e "$DRAINF" ]; then wexit "drain mode off"
+            if [ "$gok" != 0 ]; then wexit "gating unavailable (vreg guard)"
+            elif [ ! -e "$DRAINF" ]; then wexit "drain mode off"
             elif [ "$c" -le "$lim" ]; then wexit "limit reached"
             elif ! temp_ok; then wexit "battery temperature out of range"
             elif [ -z "$drained" ]; then hiz_enter "$c" "$lim"
