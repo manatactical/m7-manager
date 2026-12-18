@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import Network
 import CryptoKit
 import Security
 import os
@@ -244,6 +245,13 @@ func setupPayload(glbattlimit: String, wrapper: String, pubkey: String) throws -
     """#
 }
 
+/// A redirect would carry the login hash to another host; the router never redirects /rpc.
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+let rpcSession = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+
 /// GL.iNet JSON-RPC client; the session id is cached and renewed only when the router reports it expired.
 actor GL {
     let host: String
@@ -261,7 +269,7 @@ actor GL {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let (data, _) = try await rpcSession.data(for: req)
         guard let o = (try JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw GLError("Bad reply") }
         if let e = o["error"] as? [String: Any] {
             throw GLError(e["message"] as? String ?? "RPC error", sessionExpired: e["code"] as? Int == -32000)
@@ -321,6 +329,9 @@ actor GL {
     }
 
     func resetBackoff() { loginFailure = nil }
+
+    /// The network changed: the next call must prove the router again (verifyRouter) and log in anew.
+    func dropSession() { sid = nil }
 
     func cellInfo() async throws -> Data {
         try JSONSerialization.data(withJSONObject: try await call("modem", "get_cell_info", ["bus": "cpu"]))
@@ -695,6 +706,7 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     private var lastTraffic = Date.distantPast
     private var refreshing = false
     private var apiAnswered = true
+    private let pathMonitor = NWPathMonitor()
     /// The popover is open. get_list (live speed, top devices) is polled only then; the first sample after opening has no stale predecessor.
     var panelVisible = false {
         didSet {
@@ -722,6 +734,8 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         let saved = UserDefaults.standard.string(forKey: "routerHost") ?? ""
         host = validHost(saved) ? saved : "192.168.8.1"
         gl = GL(host: host)
+        pathMonitor.pathUpdateHandler = { [weak self] _ in Task { @MainActor in await self?.gl.dropSession() } }
+        pathMonitor.start(queue: .global())
         // SSH `status` runs only at launch, when the popover opens and after on/off; the API covers live data.
         Task { await run(["status"]) }
         // Independent of `busy`: API polling never waits on, or reports into, the SSH path.
