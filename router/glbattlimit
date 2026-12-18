@@ -176,10 +176,7 @@ gate_on() {
 # daemon only reacts to temperature zone changes, so charge_en=1 here could
 # restart charging on a hot (or frozen) battery. The watcher retries each poll.
 gate_off() {
-    if ! temp_ok; then
-        set_vreg "$VREG_NORMAL"
-        return 1
-    fi
+    temp_ok || return 1   # hot or frozen: write nothing
     [ "$(cat "$PUMP/charge_en" 2>/dev/null)" = "0" ] &&
         echo 1 > "$BUCK/charge_en" 2>/dev/null
     set_vreg "$VREG_NORMAL" || return 1
