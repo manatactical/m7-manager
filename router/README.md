@@ -17,9 +17,11 @@ who wants the details.
 
 Tested on firmware **4.8.5**. No kernel module, no patched firmware: a single
 POSIX shell script writing to sysfs attributes that the stock drivers already
-expose. The only things written to flash are the armed limit
-(`/etc/glbattlimit.conf`) and a small init script, both created by `on` and
-removed by `off`.
+expose. What it writes to flash: the armed limit (`/etc/glbattlimit.conf`), a
+small init script, lines in `/etc/sysupgrade.conf`, and with drain mode the
+drain flag (`/etc/glbattlimit.drain`), a cut marker (`/etc/glbattlimit.hiz`,
+only while the input is cut) and a cron line. `off` removes them again, and
+`uninstall` removes everything.
 
 ```
 # glbattlimit on 80 gui
@@ -48,7 +50,9 @@ ssh root@192.168.8.1
 Install the script on the router:
 
 ```sh
-wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/m7-manager/main/router/glbattlimit && chmod +x /usr/bin/glbattlimit && glbattlimit status
+TAG=v1.2    # a release tag, never "main"
+cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
+echo "<SHA256 FROM THE RELEASE NOTES>  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
 
 Turn the limit on (80 % as shown on the touchscreen; any value from 70 to 90):
@@ -63,8 +67,9 @@ glbattlimit on 80 gui
   (see [Drain mode](#drain-mode-opt-in)).
 - `glbattlimit status`: show the current state.
 
-The limit stays on through reboots and unplugging. After a firmware update,
-install the script and run `on` again. Type `exit` to leave SSH.
+The limit stays on through reboots and unplugging. Before a firmware update run
+`glbattlimit drain off`; afterwards check that the script is still there and, if
+not, install it and run `on` again (see [Install](#install)). Type `exit` to leave SSH.
 
 ## Install
 
@@ -101,8 +106,19 @@ cd /tmp && wget -O gbl.ipk https://github.com/ChiliApple/mudi7-battery-limit/rel
 ### Option B — script, via SSH
 
 ```sh
-wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/m7-manager/main/router/glbattlimit && chmod +x /usr/bin/glbattlimit && glbattlimit status
+TAG=v1.2    # a release tag, never "main"
+cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
+echo "<SHA256 FROM THE RELEASE NOTES>  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
+
+The script runs as root, so it is checked before it replaces anything:
+it is downloaded to `/tmp` from a **pinned release tag** (not `main`, which can
+change under you), `sha256sum -c` compares it with the hash published for that
+tag, `sh -n` checks the syntax, and only then does `mv` put it in place. Put the
+release's SHA-256 where the placeholder is; if the check fails nothing is
+installed. (No hash is published yet: until a release lists one, the command
+refuses to install, by design. Compute it yourself from a copy you have read
+with `sha256sum` on the Mac and paste it.)
 
 `status` must print a complete block ending with the `Buck vreg` line. If it
 does not, the download was incomplete — do not use the file.
@@ -159,7 +175,9 @@ back in, the limit is re-applied (or released, if the battery is below it)
 once the plug-in has settled — no need to run `on` again. The armed limit is saved to
 `/etc/glbattlimit.conf` and `/etc/init.d/glbattlimit` resumes it after a
 reboot. `on` also works with no charger connected: the limit applies at the
-next plug-in. After `off`, nothing runs in the background.
+next plug-in. After `off` nothing of ours runs in the background (no watcher, no
+cron line), except that if a drain cut could not be reconnected `off` exits 1 and
+leaves the watcher and the cron failsafe running until it can.
 
 After `full` the battery sits at about 100 %, above any limit, and stays there:
 the limit only stops charging, it does not discharge. It is held near 100 %
@@ -281,7 +299,9 @@ glbattlimit off
 Fetch and check the new version:
 
 ```sh
-wget -O /usr/bin/glbattlimit https://raw.githubusercontent.com/manatactical/m7-manager/main/router/glbattlimit && chmod +x /usr/bin/glbattlimit && sh -n /usr/bin/glbattlimit && glbattlimit status
+TAG=v1.2    # a release tag, never "main"
+cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
+echo "<SHA256 FROM THE RELEASE NOTES>  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
 
 Re-enable with your limit:
@@ -393,9 +413,15 @@ adapter:
 ...held for 60 s, no drift
 ```
 
-Both writes are restrictive only — `vreg` stays far below the cell's
-`bat_ovp_uv` of 4.4 V. Overcharging is not possible; the worst failure mode is
-that the device charges normally.
+The gate lowers `vreg`, but a wrong write could raise it: the SGM41542S accepts
+3.5 to 4.77 V and its own over-voltage protection trips only at 104 % of `vreg`,
+so nothing else guards a 4.4 V cell. Every `vreg` write is therefore refused
+outside 3.5 to 4.4 V and while the current value does not look like µV, and it
+is read back (a reading above 4.4 V writes the floor and stops gating). With any
+doubt the script writes nothing and the charger keeps the vendor's settings; the
+failure mode is a limit that does not hold, not an overcharge. Draining adds
+its own risks (a cut input on a battery that runs low), see
+[Drain mode](#drain-mode-opt-in).
 
 ## Notes and caveats
 
