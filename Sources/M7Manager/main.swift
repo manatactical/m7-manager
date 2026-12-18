@@ -226,9 +226,9 @@ func setupPayload(glbattlimit: String, wrapper: String, pubkey: String) throws -
     c=
     if ! cmp -s $D/glbattlimit.new $D/glbattlimit; then mv $D/glbattlimit.new $D/glbattlimit; c=1; fi
     # mv gives the running watcher its old inode; `on` with the saved gauge value then stops it and restarts with the new script.
-    # Also re-arm an armed limit with no live watcher, so a retry heals a previous setup whose `on` failed.
+    # Also re-arm an armed limit with no live watcher (the script's own check, not a recyclable PID), so a retry heals a previous setup whose `on` failed.
     # Never run `off` first: it deletes the conf, and a failed `on` would lose the limit for good.
-    if [ -n "$a" ] && { [ -n "$c" ] || ! kill -0 "$(cat /tmp/glbattlimit.pid 2>/dev/null)" 2>/dev/null; }; then
+    if [ -n "$a" ] && { [ -n "$c" ] || $D/glbattlimit status </dev/null 2>/dev/null | grep -q 'watcher not running'; }; then
         $D/glbattlimit on "$a" </dev/null
     fi
     mv $D/glbattlimit-ssh.new $D/glbattlimit-ssh
