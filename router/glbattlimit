@@ -362,13 +362,12 @@ hiz_enter() {
         dfail=""
         log "draining from $1 % to the limit $2 %"
     else
-        # The read-back never showed the cut. On a driver whose read-back is stale
-        # the last write may still have cut: undo it with the opposite value, blind.
-        # Unreadable state: write nothing (HIZF stays, the safety nets retry).
+        # The read-back never showed the cut. Never write blind here: both values
+        # were tried, so any "undo" is the cutting value of one driver polarity
+        # (echo 0 cuts on 4.8.5). Keep HIZF after a write, so a late cut stays
+        # owned and the read-back-verified reconnect/failsafe still handles it.
         case "$(hiz_state)" in
           1) hiz_reconnect && hiz_forget ;;
-          0) [ -z "$lw" ] || { w=$(( 1 - lw )); echo "$w" > "$BUCK/hiz_mode" 2>/dev/null; }
-             hiz_forget ;;
           *) [ -n "$lw" ] || hiz_forget ;;   # nothing was written: no cut to own
         esac
         [ -z "$dfail" ] && log "could not cut charger input - drain skipped"
