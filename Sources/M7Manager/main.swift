@@ -212,6 +212,8 @@ func setupPayload(glbattlimit: String, wrapper: String, pubkey: String) throws -
     let main = try body(glbattlimit), ssh = try body(wrapper)
     return #"""
     set -e
+    # One function, called last: a truncated transfer is a syntax error and runs nothing. Heredocs stay unindented.
+    main() {
     D=/usr/bin
     K=/etc/dropbear/authorized_keys
     trap 'rm -f $D/glbattlimit.new $D/glbattlimit-ssh.new $K.new' EXIT
@@ -241,6 +243,8 @@ func setupPayload(glbattlimit: String, wrapper: String, pubkey: String) throws -
     chmod 600 $K.new
     mv $K.new $K
     echo M7_SETUP_OK
+    }
+    main
 
     """#
 }
@@ -580,7 +584,7 @@ func selfTest() -> Int32 {
     check(!["-oProxyCommand=x", "a b", "a;b", "fe80::1", ""].contains(where: validHost), "host: option injection and junk rejected")
     let pub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDummyKey0123456789 m7-manager"
     let payload = try? setupPayload(glbattlimit: "#!/bin/sh\necho a", wrapper: "#!/bin/sh\necho b\n", pubkey: pub + "\n")
-    check(payload?.contains(forcedCommand + " " + pub) == true && payload?.hasSuffix("echo M7_SETUP_OK\n") == true
+    check(payload?.contains(forcedCommand + " " + pub) == true && payload?.hasSuffix("echo M7_SETUP_OK\n}\nmain\n") == true
           && payload?.contains("|| r=$?; [ \"$r\" -le 1 ]") == true
           && payload?.contains("glbattlimit off") == false && payload?.contains(#"glbattlimit on "$a" </dev/null"#) == true, "payload: restricted key line, grep status check, OK marker")
     check((try? setupPayload(glbattlimit: "x\n\(heredocEnd)\ny", wrapper: "y", pubkey: pub)) == nil
@@ -986,7 +990,7 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
                 try? fm.removeItem(at: pubURL)
                 throw GLError("The router did not enforce the key restriction; the key was removed from this Mac.")
             }
-            if !u.out.contains("command not allowed") { generated = false; throw GLError(u.out) }   // connection problem: the key is fine, keep it
+            if !u.out.contains("command not allowed") { throw GLError(u.out) }   // connection problem: the key is fine, keep it
             UserDefaults.standard.set(h, forKey: "routerHost")
             host = h
             gl = GL(host: h)   // a new actor clears the login backoff left by failed pre-setup polls; the 5 s poll logs in next
@@ -997,7 +1001,7 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
             if savedNew && !installed {
                 if let previous { try? savePassword(previous) } else { SecItemDelete(passwordID as CFDictionary) }
             }
-            if generated { try? fm.removeItem(at: keyURL); try? fm.removeItem(at: pubURL) }   // no half-installed key
+            if generated && !installed { try? fm.removeItem(at: keyURL); try? fm.removeItem(at: pubURL) }   // no half-installed key
             setupError = error.localizedDescription
         }
     }
