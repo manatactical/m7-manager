@@ -828,6 +828,22 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         }
     }
 
+    /// Runs the wrapper's `uninstall`; only its `uninstalled` answer lets the Mac forget the key and the pinned host.
+    func removeFromRouter() async {
+        guard !busy, !needsSetup else { return }
+        busy = true
+        defer { busy = false }
+        let r = await ssh(host, ["uninstall"])
+        guard r.ok, r.out.contains("uninstalled") else {
+            error = r.ok ? r.out.split(whereSeparator: \.isNewline).first.map(String.init) ?? "The router did not confirm the removal." : r.out
+            return
+        }
+        for u in [keyURL, pubURL, knownHostsURL] { try? FileManager.default.removeItem(at: u) }
+        status = nil
+        error = nil
+        needsSetup = true
+    }
+
     func beginSetup() {
         setupError = nil
         setupMessage = nil
@@ -1411,6 +1427,15 @@ private struct RouterSettings: View {
                             .padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
                     }
                     .buttonStyle(MenuBarButtonStyle(tint: .white))
+                    Button {
+                        guard confirm("Remove from the router?", "Releases any charge limit and deletes the script and this Mac's key from the router. The router charges normally again, and this Mac forgets it.", button: "Remove") else { return }
+                        Task { await router.removeFromRouter() }
+                    } label: {
+                        Text("Remove from router…").font(.system(size: 12))
+                            .padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
+                    }
+                    .buttonStyle(MenuBarButtonStyle(tint: .orange))
+                    .disabled(router.busy)
                 }
                 SettingsSection(title: "Battery", footer: "Off by default. Needs the router script from this version: run setup again if the switch has no effect.") {
                     SettingsToggle(
