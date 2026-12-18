@@ -40,6 +40,8 @@ R=${GLBATTLIMIT_ROOT:-}
 # One canonical path for starting and finding the watcher, so a watcher
 # started by the init script is found by a CLI/GUI call via a symlink.
 SELF=$(readlink -f "$0" 2>/dev/null || echo "$0")
+# SELF goes into root's crontab and the init script: no shell metacharacters.
+case "$SELF" in ''|*[!A-Za-z0-9/._-]*) echo "ERROR: unsafe script path '$SELF' (allowed: letters, digits, / . _ -)"; exit 1 ;; esac
 BAT=$R/sys/class/power_supply/cw221X-bat
 CHG=$R/sys/class/power_supply/charger
 PUMP=$R/sys/class/power_supply/sgm41600-standalone/device/sgm41600
@@ -121,6 +123,9 @@ cap()     { cat "$BAT/capacity"; }
 vnow_mv() { echo $(( $(cat "$BAT/voltage_now") / 1000 )); }
 online()  { cat "$CHG/online"; }
 
+# Write $1 to $2 only when it differs: gate_on runs every poll, the registers need no rewrite.
+wr_diff() { [ "$(cat "$2" 2>/dev/null)" = "$1" ] || echo "$1" 2>/dev/null > "$2"; }
+
 vreg_now() { cat "$BUCK/vreg" 2>/dev/null; }
 
 # Every vreg write goes through here: only 3.5..4.4 V is ever written, and only
@@ -170,10 +175,10 @@ gate_on() {
         [ "$rc" = 1 ] && [ -n "$new" ] && rm -f "$GATEF" "$SAVEF"   # nothing was written
         return 1
     fi
-    echo 0 > "$PUMP/charge_en" 2>/dev/null
+    wr_diff 0 "$PUMP/charge_en"
     # vreg alone does not stop the buck: quec_battery re-enables it at a
     # recharge threshold near 4.04 V. Its own charge_en switch is what blocks it.
-    echo 0 > "$BUCK/charge_en" 2>/dev/null
+    wr_diff 0 "$BUCK/charge_en"
 }
 
 # Restore the buck (charge_en and vreg). Do NOT write charge_en=2 to the pump
@@ -280,7 +285,7 @@ watcher_pids() {
         [ "$p" = "$$" ] && continue
         cmd=$(tr '\000' ' ' 2>/dev/null < "/proc/$p/cmdline")   # 2> first: the process may be gone by now
         case "$cmd" in
-          *"$SELF _watch "*) echo "$p" ;;
+          *"${SELF##*/} _watch "*) echo "$p" ;;   # any install path: the comm filter above already pins the name
         esac
     done
 }
@@ -301,7 +306,11 @@ stop_watcher() {
     # Safety net: the watcher sleeps via `wait`, so TERM normally lands at once.
     # A watcher from an older script version still defers it for its whole
     # sleep; never let that overlap a replacement, the caller resets the gate.
-    [ -z "$live" ] || kill -KILL $live 2>/dev/null || true
+    # A PID may have been recycled meanwhile: KILL only what is still a watcher.
+    cur=" $(watcher_pids | tr '\n' ' ')"
+    k=""
+    for p in $live; do case "$cur" in *" $p "*) k="$k $p" ;; esac; done
+    [ -z "$k" ] || kill -KILL $k 2>/dev/null || true
     rm -f "$PIDF" "$LIMF" "$FULLF" "$HBF"
     hx=""
     hiz_exit "watcher stopped"   # also covers a watcher that was KILLed mid-drain
@@ -654,7 +663,7 @@ pwait() {
 watch_loop() {
     echo $$ > "$PIDF"
     lim=$(cat "$LIMF" 2>/dev/null)
-    [ -z "$lim" ] && lim=$DEF_LIMIT
+    case "$lim" in [5-9][0-9]|100) ;; *) lim=$DEF_LIMIT ;; esac   # same 50..100 as `on`, no leading zero
     # On battery or inside a settle window leave a gate in place (as the loop
     # does); the next watcher or `off` releases it.
     # settled is checked before the reconnect: right after it, online reads 0 for a moment.

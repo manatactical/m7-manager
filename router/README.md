@@ -161,6 +161,11 @@ once the plug-in has settled — no need to run `on` again. The armed limit is s
 reboot. `on` also works with no charger connected: the limit applies at the
 next plug-in. After `off`, nothing runs in the background.
 
+After `full` the battery sits at about 100 %, above any limit, and stays there:
+the limit only stops charging, it does not discharge. It is held near 100 %
+until [drain mode](#drain-mode-opt-in) runs it down or the charger is unplugged
+and plugged in again and the battery has since dropped below the limit.
+
 ## Drain mode (opt-in)
 
 By default, a battery that is already above the limit when you plug in simply
