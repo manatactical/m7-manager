@@ -70,7 +70,9 @@ HIZF=$R/tmp/glbattlimit.hiz           # present while WE cut the charger input (
 HIZP=$R/etc/glbattlimit.hiz           # same, in flash: ownership of a cut survives a reboot (one write per cut)
 FRESHF=$R/tmp/glbattlimit.fresh       # stop_watcher/TERM reconnected: the next watcher starts as a fresh plug-in
 CRONF=$R/etc/crontabs/root
-CRONL='* * * * * /usr/bin/glbattlimit _failsafe'
+CRONL="* * * * * $SELF _failsafe"   # same path the init script uses
+# Our line under any install path or file name, so a line from an earlier path goes too.
+CRONRE='^\* \* \* \* \* [^ ]* _failsafe$'
 HIZ_VBUS_MIN=4000         # mV on vbus_adc: below this the cable is really gone
 VBAT_MIN=3600             # mV: the failsafe reconnects below this, whatever the gauge says
 
@@ -185,7 +187,7 @@ acquire_lock() {
             rmdir "$LOCKD" 2>/dev/null || true
             continue
         fi
-        [ "$n" -lt 10 ] || { echo "ERROR: another charge-limit operation is busy."; return 1; }
+        [ "$n" -lt 15 ] || { echo "ERROR: another charge-limit operation is busy."; return 1; }
         sleep 1
     done
     echo $$ > "$LOCKD/pid"
@@ -211,7 +213,9 @@ watcher_pids() {
 stop_watcher() {
     pids=$(watcher_pids)
     [ -z "$pids" ] || kill $pids 2>/dev/null || true
-    t=$(( $(uptime_s) + 3 ))   # whole-second uptime: +3 keeps the old minimum of 2 s
+    # The TERM trap may need up to ~6 s to reconnect a slow hiz_mode (two set_hiz
+    # tries of 3 s): KILLing it earlier loses its FRESHF. Returns as soon as it is gone.
+    t=$(( $(uptime_s) + 8 ))   # whole-second uptime: 7-8 s
     live=""
     while :; do
         live=""
@@ -227,6 +231,14 @@ stop_watcher() {
     hx=""
     hiz_exit "watcher stopped"   # also covers a watcher that was KILLed mid-drain
     [ -z "$hx" ] || : > "$FRESHF"   # the reconnect is a plug event: the next watcher must settle
+}
+
+# The PID in PIDF is a running watcher (kill -0 alone accepts a recycled PID). Sets p.
+watcher_alive() {
+    p=$(cat "$PIDF" 2>/dev/null)
+    [ -n "$p" ] || return 1
+    for q in $(watcher_pids); do [ "$q" = "$p" ] && return 0; done
+    return 1
 }
 
 clear_own_state() {
@@ -387,13 +399,10 @@ failsafe() {
     hiz_owned || return 0   # not ours (or never opted in): hands off
     [ "$(hiz_state)" = "1" ] || { [ "$(hiz_state)" = "0" ] && hiz_forget; return 0; }
     cap_num
-    p=$(cat "$PIDF" 2>/dev/null)
-    alive=""
-    for q in $(watcher_pids); do [ "$q" = "$p" ] && alive=1; done   # a recycled PID is no watcher
     vlow=""
     case "$(cat "$BAT/voltage_now" 2>/dev/null)" in ''|*[!0-9]*) ;; *) [ "$(vnow_mv)" -lt "$VBAT_MIN" ] && vlow=1 ;; esac
     why=""
-    if [ -z "$alive" ]; then why="no watcher"
+    if ! watcher_alive; then why="no watcher"
     elif [ ! -e "$DRAINF" ]; then why="drain mode off"
     elif ! armed_limit >/dev/null; then why="no armed limit"
     elif [ -z "$c" ]; then why="capacity unreadable"
@@ -410,16 +419,17 @@ failsafe() {
 }
 
 cron_install() {
-    grep -qxF "$CRONL" "$CRONF" 2>/dev/null && return 0
+    [ "$(grep -c "$CRONRE" "$CRONF" 2>/dev/null)" = 1 ] && grep -qxF "$CRONL" "$CRONF" && return 0
     mkdir -p "${CRONF%/*}"
-    [ -s "$CRONF" ] && [ -n "$(tail -c1 "$CRONF")" ] && echo >> "$CRONF"   # last line lacks its newline
-    echo "$CRONL" >> "$CRONF"
+    # replaces a line from an earlier path: two failsafes would race on hiz_mode
+    { grep -v "$CRONRE" "$CRONF" 2>/dev/null; echo "$CRONL"; } > "$CRONF.new"
+    mv "$CRONF.new" "$CRONF"
     [ -n "$R" ] || { /etc/init.d/cron enable; /etc/init.d/cron restart; } >/dev/null 2>&1
 }
 
 cron_remove() {
-    grep -qxF "$CRONL" "$CRONF" 2>/dev/null || return 0
-    grep -vxF "$CRONL" "$CRONF" > "$CRONF.new"
+    grep -q "$CRONRE" "$CRONF" 2>/dev/null || return 0
+    grep -v "$CRONRE" "$CRONF" > "$CRONF.new"
     mv "$CRONF.new" "$CRONF"
     [ -n "$R" ] || /etc/init.d/cron restart >/dev/null 2>&1
 }
@@ -456,6 +466,22 @@ wexit() {
     [ -z "$hx" ] || { since=$(uptime_s); drained=1; }
 }
 
+# online reads 0 for ~5 s after a plug-in or our own reconnect (wexit sets since): not an unplug.
+fresh() { [ $(( $(uptime_s) - since )) -lt 8 ]; }
+
+# Sleep $1 s while plugged in, back early once the charger drops: a replug reads
+# online=0 for only 3-5 s (measured, PD renegotiation) and would otherwise fall
+# between two polls, leaving the settle window unrestarted. Two misses in a row:
+# a one-sample vbus_adc dip during a drain cut is not an unplug.
+pwait() {
+    n=$1; miss=0
+    while [ "$n" -gt 0 ]; do
+        sleep 1 & wait $!   # ash defers traps during a foreground sleep; `wait` lets TERM in at once
+        if plugged || fresh; then miss=0; else miss=$((miss + 1)); [ "$miss" -lt 2 ] || return 0; fi
+        n=$((n - 1))
+    done
+}
+
 watch_loop() {
     echo $$ > "$PIDF"
     lim=$(cat "$LIMF" 2>/dev/null)
@@ -477,7 +503,7 @@ watch_loop() {
     [ -e "$DRAINF" ] && cron_install   # idempotent; heals a crontab rewritten since
     tapered=0                     # consecutive polls with the charge current tapered off
     while :; do
-        if ! plugged; then
+        if ! plugged && ! fresh; then
             if [ -e "$HIZF" ] || [ -e "$HIZP" ]; then
                 [ "$was" = "0" ] || log "power source lost while draining"
                 hiz_exit "charger unplugged"
@@ -502,7 +528,7 @@ watch_loop() {
         # Settle window: write nothing, leave the factory charging logic alone.
         if ! settled; then
             waiting=1
-            sleep "$POLL" & wait $!   # ash defers traps during a foreground sleep; `wait` lets TERM in at once
+            pwait "$POLL"
             continue
         fi
         [ -n "$waiting" ] && log "settled - limit ${lim}% applied" && waiting=""
@@ -534,7 +560,7 @@ watch_loop() {
                 tapered=0
                 log "$ended - limit ${lim}% re-armed"
             else
-                sleep "$POLL" & wait $!
+                pwait "$POLL"
                 continue
             fi
         fi
@@ -555,7 +581,7 @@ watch_loop() {
             held && release_gate
             wexit "below the limit"
         fi
-        sleep "$POLL" & wait $!   # ash defers traps during a foreground sleep; `wait` lets TERM in at once
+        pwait "$POLL"
     done
 }
 
@@ -621,8 +647,7 @@ case "$1" in
     acquire_lock || exit 1
     # Needs a live watcher: it releases the gate and re-arms the limit; the CLI
     # must not touch the chargers (that would race the watcher's own writes).
-    p=$(cat "$PIDF" 2>/dev/null)
-    if [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; then
+    if ! watcher_alive; then
         echo "No limit active - nothing to lift (use 'glbattlimit on' first)."
         exit 1
     fi
@@ -703,7 +728,7 @@ case "$1" in
       off)
         acquire_lock || exit 1
         # DRAINF first: the watcher cuts only while it exists. It is then stopped
-        # (killed after 3 s at most) before the reconnect, so no cut can land after
+        # (killed after 8 s at most) before the reconnect, so no cut can land after
         # it; the same limit is re-armed below.
         rm -f "$DRAINF"
         lm=""
