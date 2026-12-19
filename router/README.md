@@ -15,7 +15,7 @@ who wants the details.
 > to the device, its battery or anything else, or for a lost warranty. **You use
 > it at your own risk.** See [Disclaimer](#disclaimer).
 
-Tested on firmware **4.8.5**. No kernel module, no patched firmware: a single
+Tested on firmware **4.8.5** and **4.10.4**. No kernel module, no patched firmware: a single
 POSIX shell script writing to sysfs attributes that the stock drivers already
 expose. What it writes to flash: the armed limit (`/etc/glbattlimit.conf`), a
 small init script, lines in `/etc/sysupgrade.conf`, and with drain mode the
@@ -39,7 +39,7 @@ Stays armed across unplug/replug and reboot until 'glbattlimit off'.
 
 ## Quick start (no Mac)
 
-You need a Mudi 7 (GL-E5800) on firmware 4.8.x and a computer on its Wi-Fi or
+You need a Mudi 7 (GL-E5800) on firmware 4.8.x or 4.10.x and a computer on its Wi-Fi or
 LAN. On Windows, PowerShell has `ssh` built in. Log in with the Admin Panel
 password:
 
@@ -50,9 +50,9 @@ ssh root@192.168.8.1
 Install the script on the router:
 
 ```sh
-TAG=v1.2    # a release tag, never "main"
+TAG=v1.3    # a release tag, never "main"
 cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
-echo "<SHA256 FROM THE RELEASE NOTES>  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
+echo "568359b7e29855b20df338232bb9dc429ebf62b41dd0aaeb5d175ce27a719026  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
 
 Turn the limit on (80 % as shown on the touchscreen; any value from 70 to 90):
@@ -106,19 +106,18 @@ cd /tmp && wget -O gbl.ipk https://github.com/ChiliApple/mudi7-battery-limit/rel
 ### Option B — script, via SSH
 
 ```sh
-TAG=v1.2    # a release tag, never "main"
+TAG=v1.3    # a release tag, never "main"
 cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
-echo "<SHA256 FROM THE RELEASE NOTES>  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
+echo "568359b7e29855b20df338232bb9dc429ebf62b41dd0aaeb5d175ce27a719026  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
 
 The script runs as root, so it is checked before it replaces anything:
 it is downloaded to `/tmp` from a **pinned release tag** (not `main`, which can
 change under you), `sha256sum -c` compares it with the hash published for that
-tag, `sh -n` checks the syntax, and only then does `mv` put it in place. Put the
-release's SHA-256 where the placeholder is; if the check fails nothing is
-installed. (No hash is published yet: until a release lists one, the command
-refuses to install, by design. Compute it yourself from a copy you have read
-with `sha256sum` on the Mac and paste it.)
+tag, `sh -n` checks the syntax, and only then does `mv` put it in place. If the
+check fails nothing is installed. The hash in the command belongs to the script
+at that tag: for another tag, use the SHA-256 of a copy you have read
+(`shasum -a 256 glbattlimit` on a Mac).
 
 `status` must print a complete block ending with the `Buck vreg` line. If it
 does not, the download was incomplete — do not use the file.
@@ -135,8 +134,8 @@ wc -c /usr/bin/glbattlimit; sh -n /usr/bin/glbattlimit && echo "SYNTAX OK"
 is connected while the router reboots. `on` adds the script, `/etc/glbattlimit.*`
 and the init script to `/etc/sysupgrade.conf`, so a firmware update should keep
 them; check with `ls /usr/bin/glbattlimit` afterwards and re-run the install
-line if it is gone. (Whether the stock sysupgrade keeps them has not been
-verified on 4.8.5.) If our marker (`/etc/glbattlimit.hiz`) survived and the cut is
+line if it is gone. (On 4.10.4 `sysupgrade -l` lists them; an actual firmware
+update has not been tested yet.) If our marker (`/etc/glbattlimit.hiz`) survived and the cut is
 still in place at boot (cable in, `hiz_mode` 1, `online` 0), the boot-time
 resume reconnects it and logs it. A cut with no marker of ours is GL's own and
 is never touched.
@@ -300,9 +299,9 @@ glbattlimit off
 Fetch and check the new version:
 
 ```sh
-TAG=v1.2    # a release tag, never "main"
+TAG=v1.3    # a release tag, never "main"
 cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
-echo "<SHA256 FROM THE RELEASE NOTES>  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
+echo "568359b7e29855b20df338232bb9dc429ebf62b41dd0aaeb5d175ce27a719026  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
 
 Re-enable with your limit:

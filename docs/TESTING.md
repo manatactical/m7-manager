@@ -5,13 +5,28 @@ Run the sections in order. Stop at the first failure.
 
 Hands-free run of every item below that needs no hands (no unplug, heat or GUI clicks), on the Mac with the router plugged in, about 45-75 min, 3 reboots:
 `M7_PASS='<root password>' sh router/tests/device.sh [router-ip]`. It installs this checkout's script, writes `docs/probe-<firmware>.txt`, restores the limit, drain setting and app key it found, and exits 0 only with no FAIL.
+After a router reboot the Mac's USB link to the router stays down (169.254 address) until the cable is replugged; this is GL firmware behaviour. The runner rejoins the router's Wi-Fi with its key instead, but that rejoin has not been seen to work on its own yet.
+
+## Status
+
+Last hands-free run: 2026-12-19, Mudi 7 on firmware 4.10.4, branch `safety-hardening` (d6e8c25): 76 PASS, 0 FAIL, 0 SKIP. Sections 1, 2, 3.1, 3.2, 3.3 (reboot), 3.5, 4 and the command side of 5 (app key, uninstall) passed. Probe: `docs/probe-4.10.4.txt`.
+
+Still open (needs hands, or not covered by the runner):
+- 3.3: unplug while gated, and a quick replug (under 5 s).
+- 3.4: above 42 °C `gate_off` writes nothing (log only if it happens); `off` with the temperature unreadable is covered offline by test 03 only.
+- 4: the floor (input reconnects near 20 % or 3600 mV) is covered offline only.
+- 5.1: the whole setup in the app: "Trust this router?" alert, Cancel, a changed host key, a second router in `known_hosts`, an app update with the old router script.
+- 5.2: every control in the popover, the drain confirmation, a router warning shown in the app, a network switch.
+- 5.3: clicking "Remove from router…" in the app; removal refused while a drain cut cannot be released.
+- 5.4: CI has never run (the branch was not pushed yet).
+- 6: a real firmware upgrade (`sysupgrade -l` lists our files on 4.10.4, but nothing was flashed).
 
 Safety while testing on the router:
 - Stay near the router. Have the original charger at hand.
 - Do not test drain mode with a power bank as the only power source.
 - If anything looks wrong, run `glbattlimit off`. If `off` refuses, run `glbattlimit drain off`, then unplug and replug the charger. If that is not enough, reboot: the chargers go back to their factory defaults.
 
-Paths used below (router, firmware 4.8.5):
+Paths used below (router, firmware 4.8.5 and 4.10.4):
 
 ```sh
 BAT=/sys/class/power_supply/cw221X-bat
@@ -91,7 +106,7 @@ Install it with the app (section 5.1) or by hand, as in `router/README.md`. Run 
 Before you start: the battery is above the limit and above 20 %, the charger is plugged in, and `pidof crond` prints a PID.
 
 - [ ] `glbattlimit drain on`, then wait for PLUG_SETTLE. `status` shows `Drain : on - draining (charger input cut)`, `Current` is negative, and the router stays up.
-- [ ] Note the raw `hiz_mode` value while cut and while connected. Firmware 4.8.5 is inverted: `echo 0` cuts. Record it in the probe file.
+- [ ] Note the raw `hiz_mode` value while cut and while connected. Firmware 4.8.5 and 4.10.4 are inverted: `echo 0` cuts. Record it in the probe file.
 - [ ] The gauge reaches the limit: the input reconnects and the gate holds. There is no second cut until an unplug and replug (one cut per plug-in).
 - [ ] Floor: with the cut active and the battery near 20 % or 3600 mV, the input reconnects by itself.
 - [ ] Hung watcher: `kill -STOP <watcher PID>` during a cut. Within about 2 min (HB_STALE 90 s plus the cron minute) the failsafe reconnects the input. Then `kill -CONT <PID>`.

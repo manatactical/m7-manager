@@ -15,7 +15,7 @@ No Terminal, no Xcode, no command-line tools needed.
 > [router/README.md](router/README.md) for the script, the command line and
 > SSH install.
 
-Tested on firmware **4.8.5**.
+Tested on firmware **4.8.5** and **4.10.4**.
 
 > [!WARNING]
 > **Unofficial third-party app**, not affiliated with GL.iNet. It changes how
@@ -28,7 +28,7 @@ Tested on firmware **4.8.5**.
 ## Tutorial
 
 You need a Mac with macOS 15 (Sequoia) or newer, and a Mudi 7 (GL-E5800) on firmware
-4.8.x.
+4.8.x or 4.10.x.
 
 1. Download
    [**M7Manager.dmg**](https://github.com/manatactical/m7-manager/releases/latest/download/M7Manager.dmg),
