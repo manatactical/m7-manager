@@ -5,5 +5,5 @@ build/
 build-common.sh
 build-dev.sh
 build-release.sh
-run.sh
+/run.sh
 release.sh

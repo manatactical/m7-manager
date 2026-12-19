@@ -50,7 +50,7 @@ ssh root@192.168.8.1
 Install the script on the router:
 
 ```sh
-TAG=v1.3    # a release tag, never "main"
+TAG=v1.3.1  # a release tag, never "main"
 cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
 echo "568359b7e29855b20df338232bb9dc429ebf62b41dd0aaeb5d175ce27a719026  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
@@ -106,7 +106,7 @@ cd /tmp && wget -O gbl.ipk https://github.com/ChiliApple/mudi7-battery-limit/rel
 ### Option B — script, via SSH
 
 ```sh
-TAG=v1.3    # a release tag, never "main"
+TAG=v1.3.1  # a release tag, never "main"
 cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
 echo "568359b7e29855b20df338232bb9dc429ebf62b41dd0aaeb5d175ce27a719026  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
@@ -299,7 +299,7 @@ glbattlimit off
 Fetch and check the new version:
 
 ```sh
-TAG=v1.3    # a release tag, never "main"
+TAG=v1.3.1  # a release tag, never "main"
 cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
 echo "568359b7e29855b20df338232bb9dc429ebf62b41dd0aaeb5d175ce27a719026  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
