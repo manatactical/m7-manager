@@ -604,7 +604,16 @@ strip_lines() {
     rm -f "$f.new"
 }
 
-crond_up() { pidof crond >/dev/null 2>&1; }
+# The crond that runs root's crontab (-c /etc/crontabs). GL runs a second crond
+# (-c /tmp/gl_crontabs) that never reads it: pidof alone would vouch for a dead failsafe.
+crond_up() {
+    for p in $(pidof crond 2>/dev/null); do
+        case " $(tr '\000' ' ' 2>/dev/null < "$R/proc/$p/cmdline") " in   # 2> first: the process may be gone by now
+          *" -c /etc/crontabs "*|*" -c /etc/crontabs/ "*) return 0 ;;
+        esac
+    done
+    return 1
+}
 
 # The failsafe line is in the crontab and crond runs; a cut is never made without both.
 cron_ready() {

@@ -22,9 +22,13 @@ echo 1 > "$chg/online"; echo 2 > "$pump/charge_en"; echo 1 > "$buck/charge_en"
 echo 4400000 > "$buck/vreg"; echo 0 > "$buck/hiz_mode"; echo 5200 > "$buck/vbus_adc"
 
 # BusyBox/Linux-only commands the script calls. cut reads /proc/uptime: fake a
-# clock that advances one second per call so wait loops end. pidof = crond up.
+# clock that advances one second per call so wait loops end. pidof crond prints
+# the PIDs in $GL_CROND: 4242 runs root's crontab, 4243 is GL's own (/tmp/gl_crontabs).
 GL_CLOCK=$root/clock; GL_LOG=$root/log; GL_CROND=$root/crond
-echo 0 > "$GL_CLOCK"; : > "$GL_LOG"; : > "$GL_CROND"
+echo 0 > "$GL_CLOCK"; : > "$GL_LOG"; echo "4242 4243" > "$GL_CROND"
+mkdir -p "$root/proc/4242" "$root/proc/4243"
+printf '/usr/sbin/crond\000-f\000-c\000/etc/crontabs\000-l\0005\000' > "$root/proc/4242/cmdline"
+printf '/usr/sbin/crond\000-f\000-c\000/tmp/gl_crontabs\000-l\00010\000' > "$root/proc/4243/cmdline"
 export GL_CLOCK GL_LOG GL_CROND
 cat > "$root/bin/cut" <<'EOS'
 #!/bin/sh
@@ -34,7 +38,7 @@ case "$*" in
 esac
 EOS
 printf '#!/bin/sh\necho "$*" >> "$GL_LOG"\n' > "$root/bin/logger"
-printf '#!/bin/sh\n[ -e "$GL_CROND" ]\n' > "$root/bin/pidof"
+printf '#!/bin/sh\nc=$(cat "$GL_CROND" 2>/dev/null); [ -n "$c" ] && echo $c\n' > "$root/bin/pidof"
 chmod +x "$root/bin/cut" "$root/bin/logger" "$root/bin/pidof"
 PATH=$root/bin:$PATH
 

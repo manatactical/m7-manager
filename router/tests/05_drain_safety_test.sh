@@ -27,7 +27,11 @@ echo 5200 > "$buck/vbus_adc"
 rm -f "$GL_CROND"
 fresh_try; hiz_enter 90 80
 expect "no crond: no cut" "$(cut_state)" 0
-: > "$GL_CROND"
+# Only GL's own crond (-c /tmp/gl_crontabs) runs: it never reads our failsafe line.
+echo 4243 > "$GL_CROND"
+fresh_try; hiz_enter 90 80
+expect "only GL's crond: no cut" "$(cut_state)" 0
+echo "4242 4243" > "$GL_CROND"
 
 # All fine: one cut, cron line installed, and no second cut within the plug-in.
 fresh_try; hiz_enter 90 80
