@@ -128,7 +128,7 @@ Before you start: the battery is above the limit and above 20 %, the charger is 
 - [ ] The restricted key cannot run anything else: `ssh -i ~/Library/Application\ Support/M7Manager/id_ed25519 root@<router> id` prints `ERROR: command not allowed`.
 
 - [ ] `known_hosts` already holds a second router or another key type: setup appends this router and does not wipe the other entries. A router that only has an RSA or ECDSA host key still gets the fingerprint prompt.
-- [ ] App update with the OLD router script still installed (older `GLBL_VERSION` or no `Version` line): the app asks to run setup again (version mismatch). Before setup, `full off` and Remove fail with "command not allowed", not silently.
+- [ ] App update with the OLD router script still installed (older `GLBL_VERSION` or no `Version` line): the popover shows only the "Router update needed" setup form, with no Cancel, until setup installs the bundled script; then the controls come back. Before setup, Remove (Settings) fails with "command not allowed", not silently.
 
 ### 5.2 Controls
 - [ ] Limit presets and Off update `status` in the popover.

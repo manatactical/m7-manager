@@ -1212,8 +1212,10 @@ struct SetupForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Router setup").font(.system(size: 13, weight: .semibold))
-            Text("Enter your router admin password. The app installs the charge limit on the router and a key that can only change the charge limit.")
+            Text(router.scriptOutdated ? "Router update needed" : "Router setup").font(.system(size: 13, weight: .semibold))
+            Text(router.scriptOutdated
+                 ? "This version of the app comes with a newer router script. Enter your router admin password to install it."
+                 : "Enter your router admin password. The app installs the charge limit on the router and a key that can only change the charge limit.")
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("Router address").font(.system(size: 11)).foregroundColor(.secondary)
             TextField("192.168.8.1", text: $hostDraft).textFieldStyle(.roundedBorder).font(.system(size: 12))
@@ -1224,7 +1226,8 @@ struct SetupForm: View {
                 Text(e).font(.system(size: 11)).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 4) {
-                if FileManager.default.fileExists(atPath: keyURL.path) {
+                // An outdated script must be updated: no way back to the controls.
+                if FileManager.default.fileExists(atPath: keyURL.path), !router.scriptOutdated {
                     Button { router.needsSetup = false } label: {
                         Text("Cancel").font(.system(size: 12)).padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
                     }
@@ -1885,18 +1888,10 @@ struct MenuView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             VStack(spacing: 8) {
-                if router.needsSetup {
+                // After an app update the bundled script differs from the router's: setup must run before any control.
+                if router.needsSetup || router.scriptOutdated {
                     SetupForm(router: router).padding(12).panelStyle().padding(.horizontal, 12)
                 } else {
-                    if router.error == nil, router.scriptOutdated {
-                        HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 12)).foregroundColor(.orange)
-                            Text("The router script is older than this app: run setup again.").font(.system(size: 11)).foregroundColor(.secondary).lineLimit(3)
-                            Spacer(minLength: 0)
-                            Button("Run setup") { router.beginSetup() }.font(.system(size: 11))
-                        }
-                        .padding(12).panelStyle().padding(.horizontal, 12)
-                    }
                     if let e = router.error ?? (router.status?.armedNotRunning == true ? "Limit set but not running — tap a limit to restart" : nil) {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "exclamationmark.circle.fill").font(.system(size: 12)).foregroundColor(.orange)
