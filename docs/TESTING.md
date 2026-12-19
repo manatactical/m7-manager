@@ -3,6 +3,9 @@
 Use this checklist after a change to `router/glbattlimit`, `router/glbattlimit-ssh` or `Sources/M7Manager/main.swift`, and before a release.
 Run the sections in order. Stop at the first failure.
 
+Hands-free run of every item below that needs no hands (no unplug, heat or GUI clicks), on the Mac with the router plugged in, about 45-75 min, 3 reboots:
+`M7_PASS='<root password>' sh router/tests/device.sh [router-ip]`. It installs this checkout's script, writes `docs/probe-<firmware>.txt`, restores the limit, drain setting and app key it found, and exits 0 only with no FAIL.
+
 Safety while testing on the router:
 - Stay near the router. Have the original charger at hand.
 - Do not test drain mode with a power bank as the only power source.

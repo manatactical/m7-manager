@@ -1,0 +1,138 @@
+4.10.4
+Linux GL-E5800 5.15.170-perf #1 SMP PREEMPT Mon Jul 15 22:14:18 UTC 2024 aarch64 GNU/Linux
+Dropbear v2024.86
+53ebb348-e76e-42a8-a63b-c7a289d86a99
+18390 17354
+* * * * * /usr/bin/glbattlimit _failsafe
+## This file contains files and directories that should
+## be preserved during an upgrade.
+
+# /etc/example.conf
+# /etc/openvpn/
+/etc/config/gl_nas/
+/usr/bin/glbattlimit
+/etc/glbattlimit.conf
+/etc/glbattlimit.drain
+/etc/glbattlimit.hiz
+/etc/init.d/glbattlimit
+/usr/bin/glbattlimit-ssh
+== /sys/class/power_supply/cw221X-bat
+capacity=71
+current_now=-390
+cycle_count=0
+health=Good
+present=1
+technology=Li-ion
+temp=294
+type=Battery
+uevent=POWER_SUPPLY_NAME=cw221X-bat
+POWER_SUPPLY_TYPE=Battery
+POWER_SUPPLY_CYCLE_COUNT=0
+POWER_SUPPLY_CAPACITY=71
+POWER_SUPPLY_HEALTH=Good
+POWER_SUPPLY_PRESENT=1
+POWER_SUPPLY_VOLTAGE_NOW=4025000
+POWER_SUPPLY_CURRENT_NOW=-390
+POWER_SUPPLY_TECHNOLOGY=Li-ion
+POWER_SUPPLY_TEMP=294
+voltage_now=4025000
+== /sys/class/power_supply/charger/device/sgm41542s
+bat_switch=0
+charge_en=1
+charge_status=dis-charge
+hiz_mode=1
+ibat_adc=0
+ibus_adc=0
+ibus_iindpm=2000000
+ichrg_curr=5100000
+mos1_pin=1
+mos2_pin=1
+ntc_switch=
+ocp1_pin=1
+ocp1_st_pin=1
+ocp2_pin=1
+ocp2_st_pin=1
+otg_pin=0
+ovp1_pin=0
+ovp2_pin=1
+pwm=0
+qc_volt=5
+registers=Reg[00] = 0x13
+Reg[01] = 0x1a
+Reg[02] = 0x55
+Reg[03] = 0x22
+Reg[04] = 0x50
+Reg[05] = 0xaf
+Reg[06] = 0x90
+Reg[07] = 0x44
+Reg[08] = 0x00
+Reg[09] = 0x00
+Reg[0A] = 0x03
+Reg[0B] = 0x54
+Reg[0C] = 0x75
+Reg[0D] = 0x00
+Reg[0E] = 0x00
+Reg[0F] = 0x20
+Reg[10] = 0xda
+Reg[11] = 0xb1
+Reg[12] = 0x0c
+Reg[13] = 0x9e
+Reg[14] = 0xa0
+Reg[15] = 0x36
+Reg[16] = 0x35
+Reg[17] = 0x00
+Reg[18] = 0x00
+Reg[19] = 0x00
+Reg[1A] = 0x00
+Reg[1B] = 0x00
+Reg[1C] = 0x00
+set_cap=0
+ship_mode=
+usb_type=UNKNOWN
+vbat_adc=4038
+vbus_adc=5250
+vbus_ovp_vindpm=vbus_ovp_uv:14000000; vindpm_uv: 3900000
+vbus_vindpm=
+vreg=3900000
+watchdog=0
+== /sys/class/power_supply/sgm41600-standalone/device/sgm41600
+bat_ocp_ua=5500000
+bat_ovp_uv=4400000
+charge_en=0
+ibat_adc=0
+ibus_adc=0
+registers=Reg[00] = 0x07
+Reg[01] = 0x42
+Reg[02] = 0xb3
+Reg[03] = 0x08
+Reg[04] = 0x17
+Reg[05] = 0x30
+Reg[06] = 0xcb
+Reg[07] = 0xf8
+Reg[08] = 0x90
+Reg[09] = 0xa3
+Reg[0A] = 0x58
+Reg[0B] = 0x00
+Reg[0C] = 0x00
+Reg[0D] = 0x00
+Reg[0E] = 0x00
+Reg[0F] = 0x00
+Reg[10] = 0x00
+Reg[11] = 0x80
+Reg[12] = 0x05
+Reg[13] = 0x1b
+Reg[14] = 0x00
+Reg[15] = 0x00
+Reg[16] = 0x07
+Reg[17] = 0xde
+Reg[18] = 0x00
+Reg[19] = 0x00
+Reg[1A] = 0x47
+ship_mode=
+temp=31
+vbat_adc=4030
+vbus_adc=5228
+vbus_ocp_ua=2900000
+vbus_ovp_uv=11500000
+vbus_status=0
+watchdog=0
