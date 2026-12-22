@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build & run M7Manager (Debug) as a menu bar .app with live console logs
-source "$(dirname "$0")/build-common.sh"
+source "$(dirname "$0")/build.sh"
 
 APP="$PROJECT_DIR/build/$DISPLAY_NAME.app"
 

@@ -8,7 +8,7 @@ let package = Package(
     targets: [.executableTarget(
         name: "M7Manager",
         dependencies: [.product(name: "Sparkle", package: "Sparkle")],
-        // The framework is copied next to the executable's bundle by build-common.sh.
+        // The framework is copied next to the executable's bundle by build.sh.
         linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
     )]
 )

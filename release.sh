@@ -84,7 +84,7 @@ if [ -z "$SIGN_UPDATE" ] || [ ! -x "$SIGN_UPDATE" ]; then
 fi
 
 echo "==> Building and notarizing $VERSION..."
-RELEASE_DIR="$RELEASE_DIR" ./build-release.sh "$VERSION"
+RELEASE_DIR="$RELEASE_DIR" ./build.sh "$VERSION"
 DMG="$RELEASE_DIR/$APP_NAME.dmg"
 
 echo "==> Signing DMG for Sparkle..."

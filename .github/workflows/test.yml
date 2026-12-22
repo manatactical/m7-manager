@@ -20,7 +20,7 @@ jobs:
       - name: ShellCheck   # SC2046, SC2154: word splitting and variables set by a helper, both on purpose
         run: |
           shellcheck -S warning -s dash -e SC2046,SC2154 router/glbattlimit router/glbattlimit-ssh
-          shellcheck -S warning build-common.sh build-dev.sh build-release.sh release.sh run.sh
+          shellcheck -S warning build.sh release.sh run.sh
       - run: sh router/tests/run.sh dash
       - run: sh router/tests/run.sh "busybox sh"
 
