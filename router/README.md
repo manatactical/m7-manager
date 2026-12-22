@@ -326,9 +326,12 @@ glbattlimit uninstall
 ```
 
 `uninstall` runs `off` first (stops the watcher, reconnects a cut input, releases
-the gate, turns drain off and removes the cron failsafe). If `off` fails, for
-example because the input could not be reconnected or the battery is out of
-0..42 C, it says why, exits 1 and removes nothing. Otherwise it then removes the
+the gate, turns drain off and removes the cron failsafe). If `off` fails,
+because the input could not be reconnected or the charger gate could not be
+released, it says why, exits 1 and removes nothing; the limit stays on and its
+watcher keeps trying. If the crontab, `/etc/sysupgrade.conf` or
+`authorized_keys` cannot be rewritten (full flash), that file is left as it was
+and the script stays, so you can run `uninstall` again. Otherwise it removes the
 init script, `/etc/glbattlimit.*`, `/tmp/glbattlimit.*`, its lines in
 `/etc/sysupgrade.conf`, the Mac app's key (the `authorized_keys` line ending in
 ` m7-manager`), `/usr/bin/glbattlimit-ssh` and finally `/usr/bin/glbattlimit`,

@@ -52,9 +52,9 @@ VREG_FLOOR=3900000        # lowest value used for gating (uV)
 VREG_MIN=3500000          # SGM41542S VREG range 3.5..4.77 V: never write below,
 VREG_MAX=4770000          # and a current value above 4.77 V is not uV (see set_vreg)
 VREG_MARGIN=150           # mV below current terminal voltage
-# Bump whenever the wrapper's whitelist (glbattlimit-ssh) or a verb the Mac app uses changes:
-# the app compares this with the `Version` line of `status` and asks to run setup again.
-GLBL_VERSION=2
+# Bump in every release that changes this script or the wrapper (release.sh checks it): the app
+# asks to run setup again when the `Version` line of `status` is lower, so no fix gets lost.
+GLBL_VERSION=3
 DEF_LIMIT=80
 POLL=15                   # seconds between checks while on USB-C power
 FULL_TAPER=50             # charge current at or below this ends a full charge (see watch_loop)
@@ -122,6 +122,9 @@ need() {
     done
 }
 
+# rd FILE: first line into $rv, empty when unreadable. No process launch: plugged runs every second.
+rd() { rv=""; { read -r rv < "$1"; } 2>/dev/null || :; }
+
 cap()     { cat "$BAT/capacity"; }
 vnow_mv() { echo $(( $(cat "$BAT/voltage_now") / 1000 )); }
 online()  { cat "$CHG/online"; }
@@ -129,7 +132,7 @@ online()  { cat "$CHG/online"; }
 # Write $1 to $2 only when it differs: gate_on runs every poll, the registers need no rewrite.
 wr_diff() { [ "$(cat "$2" 2>/dev/null)" = "$1" ] || echo "$1" 2>/dev/null > "$2"; }
 
-vreg_now() { cat "$BUCK/vreg" 2>/dev/null; }
+vreg_now() { rd "$BUCK/vreg"; echo "$rv"; }
 
 # Every vreg write goes through here: only 3.5..4.4 V is ever written, and only
 # while the current value reads like uV (a driver in mV would take 3900000 as a
@@ -193,7 +196,7 @@ gate_on() {
 # Returns 1 and keeps GATEF while the battery is outside 0..42.0 C: the stock
 # daemon only reacts to temperature zone changes, so charge_en=1 here could
 # restart charging on a hot (or frozen) battery. The watcher retries each poll.
-# `gate_off force` (only `off`) skips that check: nothing is left to retry, and
+# `gate_off force` (only `off`) skips that check: the user wants no limit, and
 # GL's own firmware keeps its temperature cutoff. The restore below still holds
 # (vreg never above 4.4 V, buck only if it was on and health reads Good).
 gate_off() {
@@ -255,23 +258,34 @@ held() { [ -e "$GATEF" ]; }
 # Concurrency hardening contributed by @jayck88 (thanks!):
 # lock, robust watcher teardown, and owner-scoped state cleanup so a GUI and a
 # CLI invocation can no longer clobber each other's state.
+
+# Remove a lock whose owner is gone ($1 = what its pid file held). One waiter at a time,
+# and only if it still holds that: a slower waiter would delete the lock a faster one just took.
+break_lock() {
+    (
+        ! command -v flock >/dev/null || flock 9
+        [ "$(cat "$LOCKD/pid" 2>/dev/null)" = "$1" ] || exit 0
+        rm -f "$LOCKD/pid"
+        rmdir "$LOCKD" 2>/dev/null
+    ) 9> "$LOCKD.break"
+}
+
 acquire_lock() {
     n=0
     while ! mkdir "$LOCKD" 2>/dev/null; do
-        owner=$(cat "$LOCKD/pid" 2>/dev/null)
-        case "$owner" in *[!0-9]*) owner="" ;; esac   # garbage = no pid
-        if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
-            rm -f "$LOCKD/pid"
-            rmdir "$LOCKD" 2>/dev/null || true
-            continue
-        fi
         n=$((n + 1))
         [ "$n" -lt 15 ] || { echo "ERROR: another charge-limit operation is busy."; return 1; }
+        raw=$(cat "$LOCKD/pid" 2>/dev/null)
+        owner=$raw
+        case "$owner" in *[!0-9]*) owner="" ;; esac   # garbage = no pid
+        if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+            break_lock "$raw"
+            continue
+        fi
         # No pid after 2 s: its owner died between mkdir and writing it. The pid
         # file must go too, or rmdir fails and the loop spins.
         if [ -z "$owner" ] && [ "$n" -ge 2 ]; then
-            rm -f "$LOCKD/pid"
-            rmdir "$LOCKD" 2>/dev/null || true
+            break_lock "$raw"
             continue
         fi
         sleep 1
@@ -389,7 +403,7 @@ nap() { sleep 0.1 2>/dev/null || sleep 1; }
 
 # --- drain mode: charger input cut via the buck's hiz_mode ------------------
 # Reading hiz_mode is the truth: 1 = input cut (router on battery), 0 = connected.
-hiz_state() { cat "$BUCK/hiz_mode" 2>/dev/null; }
+hiz_state() { rd "$BUCK/hiz_mode"; echo "$rv"; }
 
 # Make hiz_mode READ BACK $1 by writing the values in $2, in order. The driver's
 # write is inverted on firmware 4.8.5 (echo 0 cuts), a fixed firmware may not be,
@@ -423,7 +437,7 @@ hiz_reconnect() {
 
 # Gauge capacity as a plain number, empty when unreadable.
 cap_num() {
-    c=$(cat "$BAT/capacity" 2>/dev/null)
+    rd "$BAT/capacity"; c=$rv
     case "$c" in ''|*[!0-9]*) c="" ;; esac
 }
 
@@ -431,13 +445,13 @@ cap_num() {
 # is in; vbus_adc tells, but only while our own cut is in: while the router powers
 # a phone the buck itself puts ~5 V on VBUS. Without a cut keep the original online-only test.
 plugged() {
-    [ "$(online)" = "1" ] && return 0
+    rd "$CHG/online"; [ "$rv" = "1" ] && return 0
     [ -e "$HIZF" ] || [ -e "$HIZP" ] || return 1
     # otg_pin = 1 should mean the buck boosts for an attached device. UNVERIFIED while a phone is attached.
-    [ "$(cat "$BUCK/otg_pin" 2>/dev/null)" = "1" ] && return 1
-    v=$(cat "$BUCK/vbus_adc" 2>/dev/null)
-    case "$v" in ''|*[!0-9]*) return 1 ;; esac
-    [ "$v" -ge "$HIZ_VBUS_MIN" ]
+    rd "$BUCK/otg_pin"; [ "$rv" = "1" ] && return 1
+    rd "$BUCK/vbus_adc"
+    case "$rv" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$rv" -ge "$HIZ_VBUS_MIN" ]
 }
 
 boot_id() { cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
@@ -590,18 +604,26 @@ cron_install() {
     [ "$(grep -c "$CRONRE" "$CRONF" 2>/dev/null)" = 1 ] && grep -qxF "$CRONL" "$CRONF" && return 0
     mkdir -p "${CRONF%/*}"
     # replaces a line from an earlier path: two failsafes would race on hiz_mode
-    { grep -v "$CRONRE" "$CRONF" 2>/dev/null; echo "$CRONL"; } > "$CRONF.new"
-    mv "$CRONF.new" "$CRONF"
+    strip_lines "$CRONF" -e "$CRONRE" || return 1
+    echo "$CRONL" >> "$CRONF"
     [ -n "$R" ] || { /etc/init.d/cron enable; /etc/init.d/cron restart; } >/dev/null 2>&1
 }
 
-# strip_lines FILE grep-args: drop the matching lines, keeping the file's mode/owner.
+# strip_lines FILE grep-args: drop the matching lines, keeping the file's mode/owner (cp -p).
+# FILE may hold the only SSH keys: it is replaced in one step, and only by a copy that reads
+# back complete (a full flash truncates it, and not every grep reports that).
 strip_lines() {
     f=$1; shift
     [ -e "$f" ] || return 0
-    grep -v "$@" "$f" > "$f.new"
-    cat "$f.new" > "$f"
-    rm -f "$f.new"
+    rm -f "$f.new" 2>/dev/null
+    if cp -p "$f" "$f.new" 2>/dev/null; then
+        { grep -v "$@" "$f" > "$f.new"; } 2>/dev/null
+        # 1 = no lines left, which is fine; 2 or more = the read or write failed
+        [ $? -le 1 ] && grep -v "$@" "$f" | cmp -s - "$f.new" 2>/dev/null && mv "$f.new" "$f" && return 0
+    fi
+    rm -f "$f.new" 2>/dev/null
+    echo "WARNING: could not rewrite $f - left unchanged."
+    return 1
 }
 
 # The crond that runs root's crontab (-c /etc/crontabs). GL runs a second crond
@@ -624,8 +646,7 @@ cron_ready() {
 
 cron_remove() {
     grep -q "$CRONRE" "$CRONF" 2>/dev/null || return 0
-    grep -v "$CRONRE" "$CRONF" > "$CRONF.new"
-    mv "$CRONF.new" "$CRONF"
+    strip_lines "$CRONF" -e "$CRONRE" || return 1
     [ -n "$R" ] || /etc/init.d/cron restart >/dev/null 2>&1
 }
 
@@ -838,8 +859,14 @@ case "$1" in
         echo "Try again; if it persists, unplug and replug the charger."
         exit 1
     fi
-    # force: a refusal here would leave the charger paused with no watcher to retry
-    held && { gate_off force || echo "WARNING: could not release the charger gate (see logread)."; }
+    # Same for a gate that stays in place (vreg guard): a watcher must be left to retry the release.
+    if held && ! gate_off force; then
+        [ -n "$lm" ] || lm=$(armed_limit)
+        [ -z "$lm" ] || start_watcher "$lm"
+        echo "ERROR: could not release the charger gate - charging stays paused and the limit stays on (see logread)."
+        echo "Try again; if it persists, unplug and replug the charger."
+        exit 1
+    fi
     rm -f "$CONF" "$DRAINF"
     remove_init
     cron_remove   # nothing of ours is left to watch: the failsafe goes too
@@ -970,12 +997,14 @@ case "$1" in
   uninstall)
     # off first (its own lock): if it refuses (cut not reconnected) nothing is removed
     "$SELF" off || { echo "ERROR: not uninstalled - 'off' failed (see above), nothing was removed."; exit 1; }
-    cron_remove
+    # Edits that can fail come before anything is deleted, the app's key last: it must be able to try again.
+    cron_remove &&
+        strip_lines "$SYSUPF" -xF -e "$SELF" -e "${CONF#$R}" -e "${DRAINF#$R}" -e "${HIZP#$R}" -e "${INITF#$R}" -e /usr/bin/glbattlimit-ssh &&
+        strip_lines "$R/etc/dropbear/authorized_keys" -e ' m7-manager$' ||
+        { echo "ERROR: not uninstalled - a file could not be rewritten (flash full?). The limit is off, the script stays."; exit 1; }
     remove_init
     rm -f "$R"/etc/glbattlimit.*
     rm -rf "$R"/tmp/glbattlimit.*
-    for f in "$SELF" "${CONF#$R}" "${DRAINF#$R}" "${HIZP#$R}" "${INITF#$R}" /usr/bin/glbattlimit-ssh; do strip_lines "$SYSUPF" -xF "$f"; done
-    strip_lines "$R/etc/dropbear/authorized_keys" -e ' m7-manager$'
     rm -f "$R/usr/bin/glbattlimit-ssh"
     rm -f "$R/usr/bin/glbattlimit"   # last: the running script is already read
     echo "uninstalled"

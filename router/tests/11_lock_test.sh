@@ -16,6 +16,9 @@ mkdir "$root/tmp/glbattlimit.lock"
 try; expect "no pid file at all: acquired" $? 0
 mkdir "$root/tmp/glbattlimit.lock"; echo $$ > "$root/tmp/glbattlimit.lock/pid"
 try; expect "live owner: busy" $? 1
+# A slower waiter saw the dead owner 999999, a faster one ($$) has the lock by now: hands off.
+break_lock 999999
+expect "taken over meanwhile: lock untouched" "$(cat "$root/tmp/glbattlimit.lock/pid" 2>&1)" $$
 grep -q busy "$root/out" || { echo "FAIL: no busy message"; fail=1; }
 
 

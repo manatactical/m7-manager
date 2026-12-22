@@ -36,7 +36,66 @@ absent "off: conf" "$root/etc/glbattlimit.conf"
 grep -q '_failsafe' "$root/etc/crontabs/root" && { echo "FAIL: cron line kept after off"; fail=1; }
 grep -q other "$root/etc/crontabs/root" || { echo "FAIL: other cron line lost"; fail=1; }
 
-# uninstall.
+# A gate that cannot be released (vreg reads mV, the guard refuses it): off must not
+# claim normal charging, and leaves the limit, the gate marker and a watcher that retries.
+setup; echo 3900 > "$buck/vreg"; echo 0 > "$buck/charge_en"; echo 0 > "$pump/charge_en"
+: > "$root/tmp/glbattlimit.gated"; echo "4400000 1" > "$root/tmp/glbattlimit.saved"
+run off > "$root/out"; expect "off, gate stuck: rc" $? 1
+expect "off, gate stuck: first line" "$(head -1 "$root/out" | cut -c1-6)" "ERROR:"
+grep -q 'normal charging' "$root/out" && { echo "FAIL: off claims normal charging"; fail=1; }
+expect "off, gate stuck: conf" "$(cat "$root/etc/glbattlimit.conf" 2>&1)" 80
+exists "off, gate stuck: gate marker" "$root/tmp/glbattlimit.gated"
+grep -q '_failsafe$' "$root/etc/crontabs/root" || { echo "FAIL: cron line removed while the gate is stuck"; fail=1; }
+n=0; until [ -s "$root/tmp/glbattlimit.pid" ] || [ "$n" -ge 50 ]; do sleep 0.1; n=$((n + 1)); done
+kill -0 "$(cat "$root/tmp/glbattlimit.pid" 2>/dev/null)" 2>/dev/null || { echo "FAIL: no watcher left to retry"; fail=1; }
+killw() { w=$(cat "$root/tmp/glbattlimit.pid" 2>/dev/null); [ -z "$w" ] || kill -KILL "$w" 2>/dev/null; rm -f "$root/tmp/glbattlimit.pid" "$root/tmp/glbattlimit.limit"; }
+killw
+run uninstall > "$root/out"; expect "uninstall, gate stuck: rc" $? 1
+exists "uninstall, gate stuck: script" "$G"
+grep -q m7-manager "$root/etc/dropbear/authorized_keys" || { echo "FAIL: key removed while the gate is stuck"; fail=1; }
+n=0; until [ -s "$root/tmp/glbattlimit.pid" ] || [ "$n" -ge 50 ]; do sleep 0.1; n=$((n + 1)); done
+killw; echo 4400000 > "$buck/vreg"; rm -f "$root"/tmp/glbattlimit.*
+
+# A file that cannot be rewritten: uninstall changes and deletes nothing (it used to empty the file).
+keys=$root/etc/dropbear/authorized_keys
+stuck() {   # $1 = what, $2 = file whose rewrite fails
+    before=$(cat "$2")
+    run uninstall > "$root/out"; expect "uninstall, $1: rc" $? 1
+    expect "uninstall, $1: file unchanged" "$(cat "$2")" "$before"
+    grep -qx uninstalled "$root/out" && { echo "FAIL: 'uninstalled' printed, $1"; fail=1; }
+    exists "uninstall, $1: script" "$G"; exists "uninstall, $1: wrapper" "$root/usr/bin/glbattlimit-ssh"
+    grep -q m7-manager "$keys" || { echo "FAIL: app key removed, $1"; fail=1; }
+}
+for f in "$keys" "$root/etc/sysupgrade.conf"; do
+    setup; mkdir "$f.new"   # not writable as a file, also for root
+    stuck "${f##*/}.new blocked" "$f"
+    rm -rf "$f.new"
+done
+# Full flash: the copy is cut short and grep does not say so.
+setup; real=$(command -v grep)
+cat > "$root/bin/grep" <<EOS
+#!/bin/sh
+case "\$*" in *authorized_keys) [ -p /dev/stdout ] || { : ; exit 0; } ;; esac
+exec $real "\$@"
+EOS
+chmod +x "$root/bin/grep"
+stuck "silent short write" "$keys"
+rm -f "$root/bin/grep"
+
+# off cannot rewrite the crontab: other jobs stay.
+setup; mkdir "$root/etc/crontabs/root.new"
+run off > "$root/out"; expect "off, crontab blocked: rc" $? 0
+grep -q '^WARNING' "$root/out" || { echo "FAIL: no warning for the crontab"; fail=1; }
+expect "off, crontab blocked: lines" "$(grep -c . "$root/etc/crontabs/root")" 2
+rm -rf "$root/etc/crontabs/root.new"
+
+# uninstall. The app's key is the only line here, and the file keeps its mode.
+setup; echo 'ssh-ed25519 BBB m7-manager' > "$keys"; chmod 600 "$keys"; cp "$G" "$root/keep"; cp "$root/usr/bin/glbattlimit-ssh" "$root/keep-ssh"
+run uninstall > /dev/null; expect "uninstall, only key: rc" $? 0
+exists "uninstall, only key: file" "$keys"; expect "uninstall, only key: empty" "$(cat "$keys")" ""
+expect "uninstall, only key: mode" "$(ls -l "$keys" | cut -c1-10)" "-rw-------"
+cp "$root/keep" "$G"; cp "$root/keep-ssh" "$root/usr/bin/glbattlimit-ssh"
+printf '#!/bin/sh\nexit 0\n' > "$root/etc/init.d/glbattlimit"; chmod +x "$root/etc/init.d/glbattlimit"
 setup; : > "$root/tmp/glbattlimit.gated"
 out=$(run uninstall); expect "uninstall: rc" $? 0
 expect "uninstall: last line" "$(echo "$out" | tail -1)" uninstalled

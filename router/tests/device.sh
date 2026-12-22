@@ -8,6 +8,7 @@
 # reboots the router 3 times, runs drain mode (the router runs on battery for up to ~40 min),
 # uninstalls through the app key, then reinstalls and restores the limit, drain setting and app
 # key found at the start. About 45-75 min. The charger must stay plugged in.
+# NO_REBOOT=1 skips the reboots and the checks that need them.
 # Host key: the one the app pinned (M7 Manager known_hosts) or M7_KNOWN_HOSTS; never trusts a new one.
 set -u
 HOST=${1:-192.168.8.1}
@@ -202,6 +203,7 @@ else
     waitfor "on again: gate held, one watcher" 60 'gated && [ "$(nwatch)" = 1 ]'
 
     say "3.3 Reboot while gated"
+    if [ -n "${NO_REBOOT:-}" ]; then skip "3.3 (NO_REBOOT)"; else
     reboot_router
     # The first sample shows whether a reboot resets the chargers (Phase 0 question).
     echo "   first sample after boot: $(r regs)"
@@ -221,6 +223,7 @@ else
     esac
     waitfor "limit back after boot, one watcher" 150 'gated && [ "$(nwatch)" = 1 ]'
     showlog 8
+    fi
 fi
 
 say "4. Drain mode"
@@ -253,7 +256,7 @@ else
 
     say "4. Reboot during a cut"
     r "$G drain on; $G on $L" >/dev/null
-    if waitfor "cut before the reboot" 60 iscut; then
+    if waitfor "cut before the reboot" 60 iscut && [ -z "${NO_REBOOT:-}" ]; then
         reboot_router
         echo "   first sample after boot: $(r regs)"
         chk "after boot: no cut left from the earlier boot" '! iscut || [ "$(cut -d" " -f2 /etc/glbattlimit.hiz)" = "$(cat /proc/sys/kernel/random/boot_id)" ]'
@@ -276,11 +279,13 @@ else
             r "$G _failsafe"
             never "failsafe and watcher leave it alone" 30 '[ "$(cat $B/hiz_mode)" = 0 ]'
             chk "no marker file" '[ ! -e /etc/glbattlimit.hiz ] && [ ! -e /tmp/glbattlimit.hiz ]'
+            [ -n "${NO_REBOOT:-}" ] || {
             reboot_router
             echo "   first sample after boot: $(r regs)"
             r 'while [ $(up) -lt 200 ]; do sleep 5; done'
             chk "boot: no orphaned-cut action on a foreign cut" '! glog | grep -q "orphaned"'
             echo "   hiz_mode at uptime 200: $(r 'cat $B/hiz_mode') (1 = still cut: the test reconnects it now)"
+            }
         fi
         if unforeign; then pass "test cut reconnected"; else fail "test cut reconnected"; fi
     fi
