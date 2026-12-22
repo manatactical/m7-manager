@@ -64,7 +64,8 @@ The cogwheel opens the settings window, with six tabs:
   appears. By default: badge, signal bars and the warning, plus a battery glyph
   below 35 %.
 - **Speed Test**: run a speed test from the Mac.
-- **Router**: the router address, **Run setup again...** and the opt-in **Drain to the limit when plugged in** switch.
+- **Router**: the router address, **Run setup again...**,
+  the opt-in **Drain to the limit when plugged in** switch and **Remove from router...**.
 - **About**: version and links.
 
 ## Data usage, speed and speed test
@@ -108,16 +109,18 @@ Over one password SSH session, **Set up** copies the bundled `glbattlimit` to
 command="/usr/bin/glbattlimit-ssh",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty
 ```
 
-That key can only run `status`, `off`, `full`, `drain on|off` and `on 50-100 gui`. It gives no
-shell and no tunnels. The key lives in
+That key can only run `status`, `off`, `full`, `full off`, `drain on|off`, `on 50-100 gui` and
+`uninstall`. It gives no shell and no tunnels. The key lives in
 `~/Library/Application Support/M7Manager/`. If a limit is armed when the
 script is updated, setup restarts it with the new script.
 
 The admin password is stored in the macOS Keychain (item `m7-router`). The
 app uses it for setup and for GL.iNet's JSON-RPC API: signal
 (`modem.get_cell_info`, tested on the Quectel RG650V) and battery
-(`system.get_status` -> `system.mcu.charge_percent`), polled every 5 s. A modem
-failure never affects the battery status. This password is full admin access to
+(`system.get_status` -> `system.mcu.charge_percent`), polled every 5 s
+while the popover is open and every 30 s otherwise. A modem
+failure never affects the battery status. When the router cannot be reached,
+the menu bar shows a crossed-out Wi-Fi icon until it is back. This password is full admin access to
 the router, so it is only kept in the Keychain. Before each login to the web
 API, the app checks over SSH (with the pinned host key) that the host really is
 your router, so the password hash is never sent to another device that happens
@@ -125,31 +128,23 @@ to answer on `192.168.8.1`.
 
 ## Uninstall
 
-1. In the app, click **Release limit** (it reads **No limit** once released) so
-   charging is normal again.
+1. In the app, open Settings -> Router and click **Remove from router...**. This
+   releases the limit, removes the script, its settings and the app's key from
+   the router, and deletes the key and the saved router password from the Mac.
 2. Quit the app and delete it from Applications.
-3. On the Mac, delete `~/Library/Application Support/M7Manager` and the saved
-   router password:
+3. Delete what is left of `~/Library/Application Support/M7Manager`.
 
-   ```sh
-   security delete-generic-password -s m7-router -a root
-   ```
-
-To also remove the app's key and wrapper from the router (over SSH):
-
-```sh
-sed -i '/ m7-manager$/d' /etc/dropbear/authorized_keys; rm -f /usr/bin/glbattlimit-ssh
-```
-
-To remove the charge-limit script itself from the router, see
-[router/README.md](router/README.md#uninstall).
+Without the app, run `glbattlimit uninstall` on the router (see
+[router/README.md](router/README.md#uninstall)) and delete the saved password
+with `security delete-generic-password -s m7-router -a root`.
 
 ## Build from source
 
-The app is a Swift package (`swift build -c release`, macOS 15, Xcode command
-line tools). The packaged app bundles `router/glbattlimit` and
-`router/glbattlimit-ssh` in `Contents/Resources`; setup installs them from
-there. Signed, notarized builds come from the
+`./run.sh` builds the app and starts it (macOS 15, Xcode command line tools).
+Plain `swift build` is enough to compile and to run the self-test
+(`.build/debug/M7Manager --selftest`), but setup needs the packaged app: it
+installs `router/glbattlimit` and `router/glbattlimit-ssh` from
+`Contents/Resources`. Signed, notarized builds come from the
 [releases](https://github.com/manatactical/m7-manager/releases).
 
 ## Prefer a web GUI?

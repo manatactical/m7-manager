@@ -4,7 +4,7 @@ Use this checklist after a change to `router/glbattlimit`, `router/glbattlimit-s
 Run the sections in order. Stop at the first failure.
 
 Hands-free run of every item below that needs no hands (no unplug, heat or GUI clicks), on the Mac with the router plugged in, about 45-75 min, 3 reboots:
-`M7_PASS='<root password>' sh router/tests/device.sh [router-ip]`. It installs this checkout's script, writes `docs/probe-<firmware>.txt`, restores the limit, drain setting and app key it found, and exits 0 only with no FAIL.
+`M7_PASS='<root password>' sh router/tests/device.sh [router-ip]`. It installs this checkout's script, writes `docs/probe-<firmware>.txt`, restores the limit, drain setting and app key it found, and exits 0 only with no FAIL. With `NO_REBOOT=1` it skips the three reboots and what only they can show.
 After a router reboot the Mac's USB link to the router stays down (169.254 address) until the cable is replugged; this is GL firmware behaviour. The runner rejoins the router's Wi-Fi with its key instead, but that rejoin has not been seen to work on its own yet.
 
 ## Status
@@ -18,7 +18,6 @@ Still open (needs hands, or not covered by the runner):
 - 5.1: the whole setup in the app: "Trust this router?" alert, Cancel, a changed host key, a second router in `known_hosts`, an app update with the old router script.
 - 5.2: every control in the popover, the drain confirmation, a router warning shown in the app, a network switch.
 - 5.3: clicking "Remove from router…" in the app; removal refused while a drain cut cannot be released.
-- 5.4: CI has never run (the branch was not pushed yet).
 - 6: a real firmware upgrade (`sysupgrade -l` lists our files on 4.10.4, but nothing was flashed).
 
 Safety while testing on the router:
