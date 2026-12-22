@@ -72,6 +72,21 @@ func parseStatus(_ out: String) -> Status {
     )
 }
 
+/// The router's `WARNING:` lines without the prefix; nil when there is none.
+func routerWarnings(_ out: String) -> String? {
+    let w = out.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("WARNING:") }.map { $0.dropFirst(8).trimmingCharacters(in: .whitespaces) }
+    return w.isEmpty ? nil : w.joined(separator: "\n")
+}
+
+/// The line to show for a failed command: `uninstall` can print the success line of its `off` before its own ERROR.
+func errorLine(_ text: String) -> String? {
+    let lines = text.split(whereSeparator: \.isNewline)
+    return (lines.first { $0.hasPrefix("ERROR") } ?? lines.first).map(String.init)
+}
+
+/// A script newer than the bundled one is left alone (no downgrade); no version means one from before versioning.
+func isOutdated(_ version: Int?, bundled: Int) -> Bool { (version ?? 0) < bundled }
+
 /// The `GLBL_VERSION=N` of a router script's text; nil when it has none.
 func scriptVersion(_ text: String) -> Int? {
     text.split(whereSeparator: \.isNewline).lazy.compactMap { l -> Int? in
@@ -122,6 +137,9 @@ struct GLError: LocalizedError {
     let sessionExpired: Bool   // JSON-RPC -32000 "Access denied": the sid is no longer valid
     init(_ m: String, sessionExpired: Bool = false) { errorDescription = m; self.sessionExpired = sessionExpired }
 }
+
+/// The SSH check before a login failed: the router could not be verified, so no API call can work right now.
+struct RouterUnreachable: LocalizedError { let errorDescription: String? }
 
 /// SHA-256-crypt (Drepper), the `$5$` scheme GL.iNet's login challenge uses.
 func sha256crypt(_ password: String, _ salt: String, rounds: Int = 5000) -> String {
@@ -299,7 +317,7 @@ actor GL {
     private func verifyRouter() async throws {
         guard FileManager.default.fileExists(atPath: keyURL.path) else { throw GLError("Router setup is not finished yet.") }
         let r = await ssh(host, ["status"])
-        guard r.ok else { throw GLError("Couldn't verify this is your router (SSH check failed). \(r.out)") }
+        guard r.ok else { throw RouterUnreachable(errorDescription: "Couldn't verify this is your router (SSH check failed). \(r.out)") }
     }
 
     private func login() async throws -> String {
@@ -387,12 +405,14 @@ func num(_ v: Any?) -> Double? {
     return (v as? NSNumber)?.doubleValue
 }
 
-struct DataLine: Equatable {
+struct DataLine: Equatable, Identifiable {
     var slot: Int
     var used: Double        // bytes this period (the router resets traffic_total each period when a limit is on)
     var limit: Double?      // bytes, only for an enabled limit
     var period: String?     // "day" | "week" | "month" | "season" | "year"
     var day: Int?
+    var type = 0            // 0 physical SIM, 1 eSIM
+    var id: String { "\(slot)-\(type)" }
     /// 0 = fine, 1 = at least 80 % of the limit, 2 = at least 100 %.
     var warn: Int {
         guard let limit, limit > 0 else { return 0 }
@@ -409,9 +429,11 @@ func parseTraffic(_ r: [String: Any]) -> [DataLine] {
         let l = limits.first { num($0["slot"]) == num(t["slot"]) && num($0["type"]) == num(t["type"]) }
         return DataLine(slot: num(t["slot"]).flatMap(finiteInt) ?? 1, used: num(t["traffic_total"]) ?? 0,
                         limit: num(l?["threshold"]).flatMap { $0 > 0 ? $0 : nil },
-                        period: l?["reset_period"] as? String, day: num(l?["day"]).flatMap(finiteInt))
+                        period: l?["reset_period"] as? String, day: num(l?["day"]).flatMap(finiteInt),
+                        type: num(t["type"]).flatMap(finiteInt) ?? 0)
     }
-    let shown = all.filter { $0.used > 0 }
+    var seen = Set<String>()   // a repeated or unreadable slot must not give two rows one identity
+    let shown = all.filter { $0.used > 0 && seen.insert($0.id).inserted }
     return shown.isEmpty ? Array(all.filter { $0.slot == 1 }.prefix(1)) : shown
 }
 
@@ -428,9 +450,9 @@ func formatBytes(_ b: Double) -> String {
 }
 
 func dataText(_ l: DataLine, sim: Bool) -> String {
-    let head = sim ? "SIM \(l.slot): " : ""
+    let head = sim ? "\(l.type == 1 ? "eSIM" : "SIM") \(l.slot): " : ""
     guard let limit = l.limit else { return head + "\(formatBytes(l.used)) used" }
-    var reset = l.period.flatMap { ["day": "daily", "week": "weekly", "month": "monthly", "year": "yearly"][$0] }
+    var reset = l.period.flatMap { ["day": "daily", "week": "weekly", "month": "monthly", "season": "quarterly", "year": "yearly"][$0] }
     if l.period == "month", let d = l.day { reset? += " on the \(ordinal(d))" }
     return head + "\(formatBytes(l.used)) of \(formatBytes(limit))" + (reset.map { " · resets \($0)" } ?? "")
 }
@@ -669,36 +691,99 @@ func selfTest() -> Int32 {
     check(nanTraffic.map(\.slot) == [1] && nanTraffic[0].day == nil, "traffic: non-finite slot/day fall back, no crash")
     check(formatBytes(.nan) == "—" && formatBytes(.infinity) == "—" && formatBytes(-1e300) == "0 B" && formatBytes(-5) == "-5 B", "formatBytes: non-finite values")
     check(SpeedResult(down: nil, up: nil, rpm: .nan).text.isEmpty && parseSpeedTest(#"{"responsiveness":1e300}"#)?.text == "", "speed test: non-finite RPM")
+    check(routerWarnings("WARNING: a\nLimit     : off\nWARNING: b") == "a\nb" && routerWarnings(off) == nil, "router warnings extracted")
+    check(errorLine("Charge limit off - normal charging.\nERROR: not uninstalled") == "ERROR: not uninstalled"
+          && errorLine("first\nsecond") == "first" && errorLine("") == nil, "error line: ERROR preferred, else the first")
+    check(isOutdated(nil, bundled: 2) && isOutdated(1, bundled: 2) && !isOutdated(2, bundled: 2) && !isOutdated(3, bundled: 2), "script outdated only when older")
+    let dual = parseTraffic(json(#"{"traffic":[{"slot":1,"type":0,"traffic_total":"5"},{"slot":1,"type":1,"traffic_total":"7"},{"slot":1,"type":1,"traffic_total":"9"}]}"#))
+    check(dual.map(\.id) == ["1-0", "1-1"] && dual.map { dataText($0, sim: true) } == ["SIM 1: 5 B used", "eSIM 1: 7 B used"], "traffic: two types on one slot")
+    check(dataText(DataLine(slot: 1, used: 1, limit: 2, period: "season"), sim: false) == "1 B of 2 B · resets quarterly", "traffic: seasonal reset text")
+    check(statusLabel(battery: 75, charging: true, signal: Signal(strength: 3, type: "5G"), signalFailed: false, offline: false)
+          == "M7 Manager, battery 75 %, charging, signal Good 5G"
+          && statusLabel(battery: 75, charging: false, signal: Signal(), signalFailed: false, offline: true) == "M7 Manager, router offline", "accessibility label")
+
+    var f = Failures()
+    let good = SystemStatus(battery: 70, charger: true)
+    let lost: Error = URLError(.timedOut)
+    func poll(_ l: Live, _ e: Error?) -> Live {
+        nextLive(l, &f, signal: e.map { .failure($0) } ?? .success(sig), system: e.map { .failure($0) } ?? .success(good))
+    }
+    let l0 = poll(Live(), nil), l1 = poll(l0, lost), l2 = poll(l1, lost), l3 = poll(l2, lost)
+    check(l1 == l0 && l2 == l0 && l3.battery == nil && l3.signal == Signal() && l3.signalError != nil && l3.offline && !l2.offline,
+          "poll: values kept for two failures, cleared and offline on the third")
+    check(poll(l3, nil) == l0 && f == Failures(), "poll: success resets")
+    let p3 = poll(poll(poll(Live(), GLError("no")), GLError("no")), GLError("no"))
+    check(!p3.offline && p3.signalError == "no", "poll: a rejected password is not offline")
+    f = Failures()
+    check(poll(Live(), lost).signalError != nil, "poll: error shows at once without a good value")
+    check(pollInterval(visible: true, failures: Failures()).seconds == 5 && pollInterval(visible: false, failures: Failures()).seconds == 30
+          && pollInterval(visible: false, failures: Failures(system: 2)).seconds == 5 && pollInterval(visible: false, failures: Failures(down: 3)).seconds == 30,
+          "poll interval")
+
+    func child(_ path: String, _ args: [String], timeout: TimeInterval) -> ProcessResult? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        let done = DispatchSemaphore(value: 0), result = OSAllocatedUnfairLock<ProcessResult?>(initialState: nil)
+        launch(p, timeout: timeout) { r in result.withLock { $0 = r }; done.signal() }
+        _ = done.wait(timeout: .now() + 10)
+        return result.withLock { $0 }
+    }
+    let big = child("/usr/bin/head", ["-c", "200000", "/dev/zero"], timeout: 8)
+    check(big?.status == 0 && big?.out.utf8.count == 200_000 && big?.timedOut == false, "child process: large output")
+    check(child("/bin/sleep", ["5"], timeout: 0.5)?.timedOut == true, "child process: timeout")
+    check(child("/nonexistent", [], timeout: 1)?.status == -1, "child process: launch failure completes")
     return failures == 0 ? 0 : 1
 }
 
-/// Runs /usr/bin/ssh off the main thread and returns its exit status and output. `input` is piped to stdin.
-func runSSH(_ args: [String], input: Data? = nil, env: [String: String] = [:], timeout: TimeInterval = 20) async -> (status: Int32, out: String, err: String, timedOut: Bool) {
+typealias ProcessResult = (status: Int32, out: String, err: String, timedOut: Bool)
+
+/// Launches `p` at once, reading both pipes while it runs (a full pipe blocks the child). `done` is called exactly once,
+/// also when the launch fails; returns whether it launched.
+@discardableResult
+func launch(_ p: Process, input: Data? = nil, timeout: TimeInterval, done: @escaping @Sendable (ProcessResult) -> Void) -> Bool {
+    let i = Pipe(), o = Pipe(), e = Pipe()
+    p.standardInput = input == nil ? FileHandle.nullDevice : i
+    p.standardOutput = o
+    p.standardError = e
+    let exit = DispatchGroup()
+    exit.enter()
+    p.terminationHandler = { _ in exit.leave() }
+    do { try p.run() } catch { done((-1, "", error.localizedDescription, false)); return false }
+    let text = OSAllocatedUnfairLock(initialState: (out: "", err: ""))
+    DispatchQueue.global().async(group: exit) {
+        let s = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        text.withLock { $0.out = s }
+    }
+    DispatchQueue.global().async(group: exit) {
+        let s = String(decoding: e.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        text.withLock { $0.err = s }
+    }
+    // Hard deadline so a stuck child never leaves the caller busy.
     let timedOut = OSAllocatedUnfairLock(initialState: false)
-    return await withCheckedContinuation { cont in
+    DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if p.isRunning { timedOut.withLock { $0 = true }; p.terminate() } }
+    if let input {
+        // Off-thread: the write blocks until the child reads. A failed write means it already exited, and its status reports why.
+        DispatchQueue.global().async {
+            try? i.fileHandleForWriting.write(contentsOf: input)
+            try? i.fileHandleForWriting.close()
+        }
+    }
+    exit.notify(queue: .global()) {
+        let t = text.withLock { $0 }
+        done((p.terminationStatus, t.out, t.err, timedOut.withLock { $0 }))
+    }
+    return true
+}
+
+/// Runs /usr/bin/ssh off the main thread and returns its exit status and output. `input` is piped to stdin.
+func runSSH(_ args: [String], input: Data? = nil, env: [String: String] = [:], timeout: TimeInterval = 20) async -> ProcessResult {
+    await withCheckedContinuation { cont in
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         p.arguments = args
         if !env.isEmpty { p.environment = ProcessInfo.processInfo.environment.merging(env) { $1 } }
-        let i = Pipe(), o = Pipe(), e = Pipe()
-        p.standardInput = input == nil ? FileHandle.nullDevice : i
-        p.standardOutput = o
-        p.standardError = e
-        // Hard deadline so `busy` always clears; termination then reaches the handler, which resumes exactly once.
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if p.isRunning { timedOut.withLock { $0 = true }; p.terminate() } }
-        p.terminationHandler = { p in
-            let out = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            let err = String(decoding: e.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            cont.resume(returning: (p.terminationStatus, out, err, timedOut.withLock { $0 }))
-        }
-        do { try p.run() } catch { return cont.resume(returning: (-1, "", error.localizedDescription, false)) }
-        if let input {
-            // Off-thread: the write blocks until ssh reads. A failed write means ssh already exited, and its status reports why.
-            DispatchQueue.global().async {
-                try? i.fileHandleForWriting.write(contentsOf: input)
-                try? i.fileHandleForWriting.close()
-            }
-        }
+        launch(p, input: input, timeout: timeout) { cont.resume(returning: $0) }
     }
 }
 
@@ -719,18 +804,73 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     if text.contains("glbattlimit-ssh: not found") || text.contains("glbattlimit: not found") {
         return (false, "The charge limit is missing on the router (firmware update?). Open Settings, then Router setup.")
     }
-    return (false, text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "ssh exited with \(r.status)")
+    // Both streams: the script's ERROR is on stdout even when something else reached stderr.
+    return (false, errorLine(r.err + "\n" + r.out) ?? "ssh exited with \(r.status)")
+}
+
+/// Everything one API poll shows, published as one value so an unchanged poll redraws nothing.
+struct Live: Equatable {
+    var signal = Signal()
+    var signalError: String?
+    var signalChecked = false   // false until the first cell info answer or failure
+    var battery: Int?    // GUI %, live from the API
+    var batteryTemp: Int?
+    var cpuTemp: Int?
+    var charger: Bool?
+    var offline = false
+}
+
+/// Consecutive failed polls, per API call and for the router not answering at all.
+struct Failures: Equatable { var signal = 0, system = 0, down = 0 }
+
+/// Folds one poll into the shown values: the last good ones survive two failures, the third clears them.
+func nextLive(_ old: Live, _ f: inout Failures, signal: Result<Signal, Error>, system: Result<SystemStatus, Error>) -> Live {
+    var l = old
+    l.signalChecked = true
+    switch signal {
+    case .success(let s):
+        f.signal = 0
+        l.signal = s
+        l.signalError = nil
+    case .failure(let e):
+        f.signal += 1
+        // Nothing good to keep (never answered, or already showing an error): the newest error shows at once.
+        if f.signal >= 3 || !old.signalChecked || old.signalError != nil { l.signal = Signal(); l.signalError = e.localizedDescription }
+    }
+    switch system {
+    case .success(let s):
+        f.system = 0
+        (l.battery, l.batteryTemp, l.cpuTemp, l.charger) = (s.battery, s.batteryTemp, s.cpuTemp, s.charger)
+    case .failure:
+        f.system += 1
+        if f.system >= 3 { (l.battery, l.batteryTemp, l.cpuTemp, l.charger) = (nil, nil, nil, nil) }
+    }
+    // A GLError (rejected password, no SIM) is an answer: only silence counts as offline.
+    if case .failure(let a) = signal, case .failure(let b) = system, [a, b].allSatisfy({ $0 is RouterUnreachable || $0 is URLError }) {
+        f.down += 1
+    } else {
+        f.down = 0
+    }
+    l.offline = f.down >= 3
+    return l
+}
+
+/// Fast while someone looks, and while a failure is not yet shown (so values clear and offline appears quickly).
+func pollInterval(visible: Bool, failures f: Failures) -> (seconds: Double, tolerance: Double) {
+    visible || [f.signal, f.system, f.down].contains { (1...2).contains($0) } ? (5, 1) : (30, 5)
 }
 
 @MainActor final class Router: ObservableObject {
     @Published var status: Status?
-    @Published var signal = Signal()
-    @Published var signalError: String?
-    @Published var signalChecked = false   // false until the first cell info answer or failure
-    @Published var battery: Int?    // GUI %, live from the API
-    @Published var batteryTemp: Int?
-    @Published var cpuTemp: Int?
-    @Published var charger: Bool?
+    @Published private(set) var live = Live()
+    var signal: Signal { live.signal }
+    var signalError: String? { live.signalError }
+    var signalChecked: Bool { live.signalChecked }
+    var battery: Int? { live.battery }
+    var batteryTemp: Int? { live.batteryTemp }
+    var cpuTemp: Int? { live.cpuTemp }
+    var charger: Bool? { live.charger }
+    var offline: Bool { live.offline }
     @Published var error: String?
     @Published var busy = false
     @Published var needsSetup = !FileManager.default.fileExists(atPath: keyURL.path)
@@ -746,16 +886,18 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     private var lastClients: (at: Date, list: [Client])?
     private var lastTraffic = Date.distantPast
     private var refreshing = false
-    private var apiAnswered = true
+    private var failures = Failures()
+    private var pollSleep: Task<Bool, Never>?
     private let pathMonitor = NWPathMonitor()
     /// The popover is open. get_list (live speed, top devices) is polled only then; the first sample after opening has no stale predecessor.
     var panelVisible = false {
         didSet {
             guard panelVisible != oldValue else { return }
             guard panelVisible else { lastClients = nil; speed = nil; return }
+            pollSleep?.cancel()   // the 5 s cadence starts now, not after a 30 s sleep
             Task {
                 await refreshAPI()
-                // Live speed needs two get_list samples; take the second after 2 s instead of waiting for the 5 s poll.
+                // Live speed needs two get_list samples; take the second after 2 s instead of waiting for the next poll.
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 if panelVisible && speed == nil { await refreshAPI() }
             }
@@ -764,7 +906,7 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     /// Charging right now, from the live API: charger connected and, unless a full charge runs, still below the armed limit.
     /// shortcut: just under the limit while the gate still holds reads as charging; the API has no charge current to tell.
     var charging: Bool {
-        guard charger == true else { return false }
+        guard !offline, charger == true else { return false }
         guard let s = status, let lim = s.limitGUI, !s.fullCharge else { return true }
         return (battery ?? lim) < lim
     }
@@ -781,19 +923,15 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         Task { await run(["status"]) }
         // Independent of `busy`: API polling never waits on, or reports into, the SSH path.
         Task {
-            // systemUptime stops while the Mac sleeps, so time asleep never counts as time offline.
-            var lastContact = ProcessInfo.processInfo.systemUptime
             while true {
-                // No countdown before setup or while the first-launch disclaimer is still open.
-                if await refreshAPI() || needsSetup || !UserDefaults.standard.bool(forKey: "acceptedDisclaimer") {
-                    lastContact = ProcessInfo.processInfo.systemUptime
-                } else if ProcessInfo.processInfo.systemUptime - lastContact >= 120 {
-                    // API dead for 2 min: SSH gets the last word, so a rejected password alone never quits the app.
-                    // needsSetup again: the user may have opened setup while ssh ran (up to 20 s).
-                    if !(await ssh(host, ["status"])).ok && !needsSetup { NSApp.terminate(nil); return }
-                    lastContact = ProcessInfo.processInfo.systemUptime
+                await refreshAPI()
+                var slept = false
+                while !slept {   // a cancelled sleep only restarts the interval: whoever cancelled it refreshes itself
+                    let i = pollInterval(visible: panelVisible, failures: failures)
+                    let sleep = Task { (try? await Task.sleep(for: .seconds(i.seconds), tolerance: .seconds(i.tolerance))) != nil }
+                    pollSleep = sleep
+                    slept = await sleep.value
                 }
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
     }
@@ -805,57 +943,80 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         await run(["status"])
     }
 
-    /// Returns false only when neither API call got an answer.
-    @discardableResult func refreshAPI() async -> Bool {
-        // The poll loop and the popover opening must not log in twice in parallel; a skipped call reports the last real result.
-        guard !refreshing else { return apiAnswered }
+    func refreshAPI() async {
+        // The poll loop and the popover opening must not log in twice in parallel.
+        guard !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
-        do {
-            signal = parseCellInfo(try await gl.cellInfo())
-            signalError = nil
-        } catch {
-            signal = Signal()
-            signalError = error.localizedDescription
+        let g = gl
+        let signal: Result<Signal, Error>
+        do { signal = .success(parseCellInfo(try await g.cellInfo())) } catch { signal = .failure(error) }
+        let system: Result<SystemStatus, Error>
+        var unverified = false
+        if case .failure(let e) = signal, e is RouterUnreachable {
+            // The second call would only repeat the failed SSH check.
+            unverified = true
+            system = .failure(e)
+        } else {
+            do { system = .success(try await g.systemStatus()) } catch { system = .failure(error) }
         }
-        signalChecked = true
-        let st = try? await gl.systemStatus()
-        battery = st?.battery; batteryTemp = st?.batteryTemp; cpuTemp = st?.cpuTemp; charger = st?.charger
-        apiAnswered = signalError == nil || st != nil
+        guard g === gl else { return }   // removed or set up again meanwhile: these answers are stale
+        let next = nextLive(live, &failures, signal: signal, system: system)
+        let back = live.offline && !next.offline
+        if next != live { live = next }
+        if back { Task { await run(["status"]) } }   // limit and charging state are stale after being away
+        if unverified {
+            setSpeed(nil)
+            lastClients = nil
+            return
+        }
         await refreshData()
-        return apiAnswered
+    }
+
+    /// Publishes only a real change.
+    private func set<T: Equatable>(_ key: ReferenceWritableKeyPath<Router, T>, _ v: T) {
+        if self[keyPath: key] != v { self[keyPath: key] = v }
+    }
+
+    private func setSpeed(_ v: (down: Double, up: Double)?) {
+        if speed?.down != v?.down || speed?.up != v?.up { speed = v }
     }
 
     /// Live speed comes from per-client counter deltas on every poll; the SIM total is slow-moving, so it is fetched every 60 s.
     private func refreshData() async {
+        let g = gl
         guard UserDefaults.standard.object(forKey: "showData") as? Bool ?? true else {
-            data = []; dataError = nil; speed = nil; top = []; lastClients = nil; lastTraffic = .distantPast
+            set(\.data, []); set(\.dataError, nil); setSpeed(nil); set(\.top, []); lastClients = nil; lastTraffic = .distantPast
             return
         }
         let defaults = UserDefaults.standard
         if defaults.object(forKey: "showSpeed") as? Bool ?? true || defaults.object(forKey: "showTop") as? Bool ?? true {
             if panelVisible {
                 do {
-                    let list = parseClients(try await gl.call("clients", "get_list"))
+                    let list = parseClients(try await g.call("clients", "get_list"))
+                    guard g === gl else { return }
                     let now = Date()
-                    speed = lastClients.flatMap { liveSpeed(prev: $0.list, cur: list, dt: now.timeIntervalSince($0.at)) }
+                    setSpeed(lastClients.flatMap { liveSpeed(prev: $0.list, cur: list, dt: now.timeIntervalSince($0.at)) })
                     lastClients = (now, list)
-                    top = topClients(list)
+                    set(\.top, topClients(list))
                 } catch {
-                    speed = nil; lastClients = nil
+                    setSpeed(nil); lastClients = nil
                 }
             }
         } else {
-            speed = nil; top = []; lastClients = nil
+            setSpeed(nil); set(\.top, []); lastClients = nil
         }
         if Date().timeIntervalSince(lastTraffic) >= 60 {
-            lastTraffic = Date()   // also after a failure, so a broken call is not retried every 5 s
+            lastTraffic = Date()   // also after a failure, so a broken call is not retried on every poll
             do {
-                data = parseTraffic(try await gl.call("modem", "get_traffic_config", ["bus": "cpu"]))
-                dataError = nil
+                let lines = parseTraffic(try await g.call("modem", "get_traffic_config", ["bus": "cpu"]))
+                guard g === gl else { return }
+                set(\.data, lines)
+                set(\.dataError, nil)
             } catch {
-                data = []
-                dataError = error.localizedDescription
+                guard g === gl else { return }
+                set(\.data, [])
+                set(\.dataError, error.localizedDescription)
             }
         }
     }
@@ -864,10 +1025,10 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
     static let bundledVersion: Int? = Bundle.main.url(forResource: "glbattlimit", withExtension: nil)
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }.flatMap(scriptVersion)
 
-    /// The router answered but runs another script than the one bundled (or a pre-versioning one).
+    /// The router answered but runs an older script than the one bundled (or a pre-versioning one).
     var scriptOutdated: Bool {
         guard let s = status, let b = Self.bundledVersion else { return false }
-        return s.version != b
+        return isOutdated(s.version, bundled: b)
     }
 
     func run(_ cmd: [String]) async {
@@ -889,7 +1050,8 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
             error = outdated ? outdatedMsg : r.out.split(whereSeparator: \.isNewline).first.map(String.init) ?? "empty reply"
         } else {
             status = s
-            error = nil
+            // `drain on`'s warning was already in its confirm dialog.
+            error = cmd == ["drain", "on"] ? nil : routerWarnings(r.out)
         }
     }
 
@@ -900,12 +1062,18 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         defer { busy = false }
         let r = await ssh(host, ["uninstall"])
         guard r.ok, r.out.contains("uninstalled") else {
-            error = r.ok ? r.out.split(whereSeparator: \.isNewline).first.map(String.init) ?? "The router did not confirm the removal." : r.out
+            error = r.ok ? errorLine(r.out) ?? "The router did not confirm the removal." : r.out
             return
         }
         for u in [keyURL, pubURL, knownHostsURL] { try? FileManager.default.removeItem(at: u) }
+        SecItemDelete(passwordID as CFDictionary)
+        gl = GL(host: host)   // drops the session; a new login fails at the missing key
+        failures = Failures()
+        live = Live()
+        data = []; dataError = nil; speed = nil; top = []; lastClients = nil; lastTraffic = .distantPast
         status = nil
         error = nil
+        setupError = routerWarnings(r.out)
         needsSetup = true
     }
 
@@ -1046,7 +1214,8 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
             if !u.out.contains("command not allowed") { throw GLError(u.out) }   // connection problem: the key is fine, keep it
             UserDefaults.standard.set(h, forKey: "routerHost")
             host = h
-            gl = GL(host: h)   // a new actor clears the login backoff left by failed pre-setup polls; the 5 s poll logs in next
+            gl = GL(host: h)   // a new actor clears the login backoff left by failed pre-setup polls
+            Task { await refreshAPI() }   // the next poll may be 30 s away
             needsSetup = false
             status = parseStatus(t.out)
             error = nil
@@ -1076,14 +1245,15 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         Task {
             var r = await run(["-c", "-M", "20"])
             // Older macOS may lack -M: retry once without it.
-            if r.status != 0, parseSpeedTest(r.out) == nil, !cancelled { r = await run(["-c"]) }
+            if r.status != 0, !r.timedOut, parseSpeedTest(r.out) == nil, !cancelled { r = await run(["-c"]) }
             running = false
             process = nil
             if cancelled { return }
             if let v = parseSpeedTest(r.out) {
                 result = (v, Date())
             } else {
-                error = r.err.split(whereSeparator: \.isNewline).first.map(String.init) ?? "The speed test failed."
+                error = r.timedOut ? "The speed test did not finish in time."
+                    : r.err.split(whereSeparator: \.isNewline).first.map(String.init) ?? "The speed test failed."
             }
         }
     }
@@ -1093,20 +1263,13 @@ func ssh(_ host: String, _ cmd: [String]) async -> (ok: Bool, out: String) {
         process?.terminate()
     }
 
-    private func run(_ args: [String]) async -> (status: Int32, out: String, err: String) {
+    private func run(_ args: [String]) async -> ProcessResult {
         await withCheckedContinuation { cont in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/networkQuality")
             p.arguments = args
-            let o = Pipe(), e = Pipe()
-            p.standardOutput = o
-            p.standardError = e
-            p.terminationHandler = { p in
-                let out = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                let err = String(decoding: e.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                cont.resume(returning: (p.terminationStatus, out, err))
-            }
-            do { try p.run(); process = p } catch { cont.resume(returning: (-1, "", error.localizedDescription)) }
+            // Only a launched process may be terminated by cancel().
+            if launch(p, timeout: 90, done: { cont.resume(returning: $0) }) { process = p }
         }
     }
 }
@@ -1145,12 +1308,18 @@ private struct HoverReader: View {
 
 /// Active one-off full charge: a battery that fills up on a loop; FullChargeGlow breathes behind the button.
 private struct FullChargeActive: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         HStack(spacing: 6) {
-            TimelineView(.periodic(from: .now, by: 0.5)) { t in
-                let level = ["battery.25", "battery.50", "battery.75", "battery.100.bolt"]
-                Image(systemName: level[Int(t.date.timeIntervalSinceReferenceDate * 2) % level.count])
-                    .frame(width: 22, alignment: .leading)
+            if reduceMotion {
+                Image(systemName: "battery.100.bolt").frame(width: 22, alignment: .leading)
+            } else {
+                TimelineView(.periodic(from: .now, by: 0.5)) { t in
+                    let level = ["battery.25", "battery.50", "battery.75", "battery.100.bolt"]
+                    Image(systemName: level[Int(t.date.timeIntervalSinceReferenceDate * 2) % level.count])
+                        .frame(width: 22, alignment: .leading)
+                }
             }
             Text("Full charge").fontWeight(.bold).lineLimit(1)
         }
@@ -1160,10 +1329,14 @@ private struct FullChargeActive: View {
 
 private struct FullChargeGlow: View {
     @State private var glow = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 4).fill(Color.green.opacity(glow ? 0.28 : 0.08))
-            .onAppear { withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { glow = true } }
+        RoundedRectangle(cornerRadius: 4).fill(Color.green.opacity(reduceMotion ? 0.18 : glow ? 0.28 : 0.08))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { glow = true }
+            }
     }
 }
 
@@ -1214,13 +1387,13 @@ struct SetupForm: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(router.scriptOutdated ? "Router update needed" : "Router setup").font(.system(size: 13, weight: .semibold))
             Text(router.scriptOutdated
-                 ? "This version of the app comes with a newer router script. Enter your router admin password to install it."
+                 ? "This version of the app comes with a newer router script. Press Update to install it; the saved admin password is used unless you enter one."
                  : "Enter your router admin password. The app installs the charge limit on the router and a key that can only change the charge limit.")
                 .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("Router address").font(.system(size: 11)).foregroundColor(.secondary)
-            TextField("192.168.8.1", text: $hostDraft).textFieldStyle(.roundedBorder).font(.system(size: 12))
+            TextField("192.168.8.1", text: $hostDraft).textFieldStyle(.roundedBorder).font(.system(size: 12)).onSubmit(submit)
             Text("Admin password").font(.system(size: 11)).foregroundColor(.secondary)
-            SecureField("Password", text: $password).textFieldStyle(.roundedBorder).font(.system(size: 12))
+            SecureField("Password", text: $password).textFieldStyle(.roundedBorder).font(.system(size: 12)).onSubmit(submit)
             if let m = router.setupMessage { Text(m).font(.system(size: 11)).foregroundColor(.secondary) }
             if let e = router.setupError {
                 Text(e).font(.system(size: 11)).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
@@ -1241,13 +1414,8 @@ struct SetupForm: View {
                     .buttonStyle(MenuBarButtonStyle(tint: .orange))
                     .disabled(router.busy)
                 }
-                Button {
-                    Task {
-                        await router.setup(host: hostDraft, password: password)
-                        if !router.needsSetup { password = "" }
-                    }
-                } label: {
-                    Text("Set up").font(.system(size: 12, weight: .semibold)).padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
+                Button(action: submit) {
+                    Text(router.scriptOutdated ? "Update" : "Set up").font(.system(size: 12, weight: .semibold)).padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28)
                 }
                 .buttonStyle(MenuBarButtonStyle(tint: .white))
                 .disabled(router.busy)
@@ -1255,6 +1423,14 @@ struct SetupForm: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { hostDraft = router.host }
+    }
+
+    private func submit() {
+        guard !router.busy else { return }   // Return works while the button is disabled
+        Task {
+            await router.setup(host: hostDraft, password: password)
+            if !router.needsSetup { password = "" }
+        }
     }
 }
 
@@ -1678,18 +1854,31 @@ struct MenuView: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high).frame(width: 22, height: 22)
                 Text("M7 Manager").font(.system(size: 13, weight: .semibold))
             }
+            let state = router.offline || router.status == nil ? "Not connected" : router.error != nil ? "Problem" : "Connected"
             Circle()
-                .fill(router.error == nil && router.status != nil ? Color(red: 0.45, green: 0.9, blue: 0.25) : Color(red: 0.9, green: 0.2, blue: 0.2))
+                .fill(state == "Connected" ? Color(red: 0.45, green: 0.9, blue: 0.25) : Color(red: 0.9, green: 0.2, blue: 0.2))
                 .frame(width: 8, height: 8).padding(.leading, 6)
+                .accessibilityHidden(true)
+            Text(state).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1)
             Spacer()
             if router.busy { ProgressView().scaleEffect(0.55).frame(width: 16, height: 16) }
             if peek > 0 { PeekCountdown().id(peek).help("Details shown for 3 s") }
+            if !detailed && showStatus && !router.needsSetup && !router.scriptOutdated {
+                Button(action: showPeek) {
+                    Image(systemName: "info.circle").font(.system(size: 12))
+                        .padding(.horizontal, 8).padding(.vertical, 4).frame(minHeight: 28)
+                }
+                .buttonStyle(MenuBarButtonStyle())
+                .help("Show details for 3 s")
+                .accessibilityLabel("Show details")
+            }
             Button { Task { await router.refresh() } } label: {
                 Image(systemName: "arrow.clockwise").font(.system(size: 12))
                     .padding(.horizontal, 8).padding(.vertical, 4).frame(minHeight: 28)
             }
             .buttonStyle(MenuBarButtonStyle())
             .help("Refresh")
+            .accessibilityLabel("Refresh")
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
@@ -1703,16 +1892,18 @@ struct MenuView: View {
             } else { simplePanel }
         }
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            guard !detailed else { return }
-            peek += 1
-            let token = peek
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                if peek == token { peek = 0 }
-            }
-        }
+        .onTapGesture(count: 2) { showPeek() }
         .help(detailed ? "" : "Double-click for details")
+    }
+
+    private func showPeek() {
+        guard !detailed else { return }
+        peek += 1
+        let token = peek
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if peek == token { peek = 0 }
+        }
     }
 
     /// Plain-language summary of the same data the detailed panel shows.
@@ -1838,7 +2029,7 @@ struct MenuView: View {
                     if let e = router.dataError {
                         row("Data", e)
                     } else {
-                        ForEach(router.data, id: \.slot) { l in
+                        ForEach(router.data) { l in
                             Label(dataText(l, sim: router.data.count > 1), systemImage: "arrow.up.arrow.down.circle").font(.system(size: 12))
                                 .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                                 .help("Data used")
@@ -1882,6 +2073,7 @@ struct MenuView: View {
         }
         .buttonStyle(MenuBarButtonStyle())
         .help("Settings")
+        .accessibilityLabel("Settings")
     }
 
     var body: some View {
@@ -2005,7 +2197,7 @@ func barItems(order: [BarItem], mode: BatteryMode, battery: Int?, hasType: Bool,
     }
 }
 
-struct BarValues {
+struct BarValues: Equatable {
     var type: String?
     var signal: (name: String, value: Double?)   // see signalSymbol
     var battery: Int?
@@ -2013,6 +2205,26 @@ struct BarValues {
     var batteryTemp: Int?
     var cpuTemp: Int?
     var chargeFrame: Int?   // while charging: animation step, the battery glyph fills up in a loop
+
+    // Written out because a tuple cannot conform to Equatable.
+    static func == (a: BarValues, b: BarValues) -> Bool {
+        a.type == b.type && a.signal == b.signal && a.battery == b.battery && a.warn == b.warn
+            && a.batteryTemp == b.batteryTemp && a.cpuTemp == b.cpuTemp && a.chargeFrame == b.chargeFrame
+    }
+}
+
+/// What VoiceOver reads for the menu bar item, whichever items it shows.
+func statusLabel(battery: Int?, charging: Bool, signal: Signal, signalFailed: Bool, offline: Bool) -> String {
+    if offline { return "M7 Manager, router offline" }
+    var parts = ["M7 Manager"]
+    if let battery { parts.append("battery \(battery) %") }
+    if charging { parts.append("charging") }
+    if signalFailed {
+        parts.append("signal unavailable")
+    } else if let t = signal.tier {
+        parts.append(t.level > 0 ? "signal " + [t.name, signal.type].compactMap { $0 }.joined(separator: " ") : "no service")
+    }
+    return parts.joined(separator: ", ")
 }
 
 /// The menu bar draws only one Image per item, so the items are composited into one image. `mockup` draws white, never a template.
@@ -2143,6 +2355,13 @@ private final class SettingsTabs: NSTabViewController {
     private var monitor: Any?
     private var chargeTimer: Timer?
     private var chargeFrame = 0
+    private var drawn: Drawn?
+
+    private struct Drawn: Equatable {
+        var items: [BarItem]
+        var values: BarValues
+        var offline: Bool
+    }
 
     /// Shown once, before the user can change anything on the router; Quit leaves it unaccepted for next launch.
     private func acceptDisclaimer() -> Bool {
@@ -2190,9 +2409,16 @@ private final class SettingsTabs: NSTabViewController {
 
         // KVO covers every way the panel hides (toggle, outside click, Escape, Settings closing).
         panel.publisher(for: \.isVisible).removeDuplicates()
-            .sink { [weak self] v in Task { @MainActor in self?.router.panelVisible = v } }.store(in: &cancellables)
+            .sink { [weak self] v in Task { @MainActor in self?.router.panelVisible = v; self?.watchOutsideClicks(v) } }.store(in: &cancellables)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
+            .sink { [weak self] _ in Task { @MainActor in self?.updateLabel() } }.store(in: &cancellables)
+    }
 
-        // Global monitors only see clicks in other apps; the popover stays up while Settings is open.
+    /// Only while the popover is up. Global monitors only see clicks in other apps; the popover stays up while Settings is open.
+    private func watchOutsideClicks(_ on: Bool) {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        guard on else { return }
         monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.settingsWindow?.isVisible != true else { return }
@@ -2266,31 +2492,47 @@ private final class SettingsTabs: NSTabViewController {
     func windowWillClose(_ n: Notification) { panel.orderOut(nil) }
 
     private func updateLabel() {
-        item.button?.image = labelImage
-        // Animate only while charging; the timer stops itself the moment charging ends.
-        if router.charging, chargeTimer == nil {
-            chargeTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self else { return }
-                    guard self.router.charging else { self.chargeTimer?.invalidate(); self.chargeTimer = nil; self.updateLabel(); return }
-                    self.chargeFrame += 1
-                    self.item.button?.image = self.labelImage
-                }
-            }
-        }
-    }
-
-    private var labelImage: NSImage {
         let ud = UserDefaults.standard
         let warn = ud.object(forKey: "showData") as? Bool ?? true ? router.dataWarn : 0
         let sig = signalSymbol(router.signalChecked ? router.signal : nil, failed: router.signalError != nil)
         let type = sig.value ?? 0 > 0 ? router.signal.type : nil   // no "5G" badge next to a no-service glyph
+        let charging = router.charging
         let items = barItems(order: loadBarOrder(), mode: BatteryMode(rawValue: ud.string(forKey: "barBattery") ?? "") ?? .low,
                              battery: router.battery, hasType: type != nil, warn: warn,
-                             batteryTemp: router.batteryTemp, cpuTemp: router.cpuTemp, charging: router.charging)
-        return barImage(items, BarValues(type: type, signal: sig, battery: router.battery, warn: warn,
-                                         batteryTemp: router.batteryTemp, cpuTemp: router.cpuTemp,
-                                         chargeFrame: router.charging ? chargeFrame : nil))
+                             batteryTemp: router.batteryTemp, cpuTemp: router.cpuTemp, charging: charging)
+        // Animate only a charging glyph that is shown, and not with Reduce Motion (then it stays green and still).
+        let animate = !router.offline && charging && items.contains(.battery) && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !animate {
+            chargeTimer?.invalidate()
+            chargeTimer = nil
+            chargeFrame = 0
+        } else if chargeTimer == nil {
+            chargeTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.chargeTimer != nil else { return }
+                    self.chargeFrame += 1
+                    self.updateLabel()
+                }
+            }
+            chargeTimer?.tolerance = 0.2
+        }
+        item.button?.setAccessibilityLabel(statusLabel(battery: router.battery, charging: charging, signal: router.signal,
+                                                       signalFailed: router.signalError != nil, offline: router.offline))
+        let new = Drawn(items: items, values: BarValues(type: type, signal: sig, battery: router.battery, warn: warn,
+                                                        batteryTemp: router.batteryTemp, cpuTemp: router.cpuTemp,
+                                                        chargeFrame: charging ? chargeFrame : nil), offline: router.offline)
+        guard new != drawn else { return }
+        drawn = new
+        item.button?.image = labelImage(new)
+    }
+
+    private func labelImage(_ d: Drawn) -> NSImage {
+        if d.offline, let i = NSImage(systemSymbolName: "wifi.slash", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular)) {
+            i.isTemplate = true
+            return i
+        }
+        return barImage(d.items, d.values)
     }
 }
 
