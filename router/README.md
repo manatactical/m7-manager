@@ -50,9 +50,9 @@ ssh root@192.168.8.1
 Install the script on the router:
 
 ```sh
-TAG=v1.3.1  # a release tag, never "main"
+TAG=v1.4  # a release tag, never "main"
 cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
-echo "568359b7e29855b20df338232bb9dc429ebf62b41dd0aaeb5d175ce27a719026  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
+echo "9cf626f4b9689fbec9323faa820ef11b45c9942a2a425ad64b23e5871288926b  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
 
 Turn the limit on (80 % as shown on the touchscreen; any value from 70 to 90):
@@ -106,9 +106,9 @@ cd /tmp && wget -O gbl.ipk https://github.com/ChiliApple/mudi7-battery-limit/rel
 ### Option B — script, via SSH
 
 ```sh
-TAG=v1.3.1  # a release tag, never "main"
+TAG=v1.4  # a release tag, never "main"
 cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
-echo "568359b7e29855b20df338232bb9dc429ebf62b41dd0aaeb5d175ce27a719026  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
+echo "9cf626f4b9689fbec9323faa820ef11b45c9942a2a425ad64b23e5871288926b  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
 
 The script runs as root, so it is checked before it replaces anything:
@@ -299,9 +299,9 @@ glbattlimit off
 Fetch and check the new version:
 
 ```sh
-TAG=v1.3.1  # a release tag, never "main"
+TAG=v1.4  # a release tag, never "main"
 cd /tmp && wget -O glbattlimit.new https://raw.githubusercontent.com/manatactical/m7-manager/$TAG/router/glbattlimit
-echo "568359b7e29855b20df338232bb9dc429ebf62b41dd0aaeb5d175ce27a719026  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
+echo "9cf626f4b9689fbec9323faa820ef11b45c9942a2a425ad64b23e5871288926b  glbattlimit.new" | sha256sum -c - && sh -n glbattlimit.new && chmod +x glbattlimit.new && mv glbattlimit.new /usr/bin/glbattlimit && glbattlimit status
 ```
 
 Re-enable with your limit:
