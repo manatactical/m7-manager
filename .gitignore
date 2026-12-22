@@ -2,8 +2,3 @@
 .build/
 build/
 .swiftpm/
-build-common.sh
-build-dev.sh
-build-release.sh
-/run.sh
-release.sh

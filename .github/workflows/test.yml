@@ -1,9 +1,13 @@
 name: test
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   router:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get install -y busybox dash
@@ -13,11 +17,16 @@ jobs:
             dash -n "$f"
             busybox sh -n "$f"
           done
+      - name: ShellCheck   # SC2046, SC2154: word splitting and variables set by a helper, both on purpose
+        run: |
+          shellcheck -S warning -s dash -e SC2046,SC2154 router/glbattlimit router/glbattlimit-ssh
+          shellcheck -S warning build-common.sh build-dev.sh build-release.sh release.sh run.sh
       - run: sh router/tests/run.sh dash
       - run: sh router/tests/run.sh "busybox sh"
 
   app:
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: swift build
